@@ -1,0 +1,887 @@
+(function () {
+  'use strict';
+
+  var STORAGE_KEY = 'tong_padlet_state_v1';
+  var KAKAO_STORAGE_KEY = 'tong_padlet_kakao_js_key_v1';
+  var MAP_TAG_RE = /\s*\[\[MAP:(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)(?:\|([^\]]*))?\]\]\s*$/;
+
+  function el(id) { return document.getElementById(id); }
+  function uid() { return 'm_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7); }
+  function esc(s) {
+    return String(s || '')
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  function parseMapTag(text) {
+    var raw = String(text || '');
+    var m = raw.match(MAP_TAG_RE);
+    if (!m) return { lat: null, lng: null, place: '', cleanText: raw };
+    return {
+      lat: parseFloat(m[1]),
+      lng: parseFloat(m[2]),
+      place: (m[3] || '').trim(),
+      cleanText: raw.replace(MAP_TAG_RE, '').trim()
+    };
+  }
+  function encodeMapTag(text, loc) {
+    var clean = String(text || '').replace(MAP_TAG_RE, '').trim();
+    if (!loc || typeof loc.lat !== 'number' || typeof loc.lng !== 'number' || isNaN(loc.lat) || isNaN(loc.lng)) return clean;
+    var safePlace = String(loc.place || '').replace(/[\[\]|]/g, '').trim().slice(0, 40);
+    return clean + ' [[MAP:' + loc.lat.toFixed(6) + ',' + loc.lng.toFixed(6) + '|' + safePlace + ']]';
+  }
+
+  var toastTimer = null;
+  function showToast(msg) {
+    var t = el('toast');
+    if (!t) return;
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.classList.remove('show'); }, 2800);
+  }
+
+  // ==================== 지도 어댑터 (카카오맵 + Leaflet 무료 지도 자동 폴백) ====================
+  var kakaoPromise = null;
+  var leafletPromise = null;
+  function ensureKakao(key) {
+    if (!key) return Promise.resolve(null);
+    if (window.kakao && window.kakao.maps && window.kakao.maps.Map) return Promise.resolve(window.kakao.maps);
+    if (kakaoPromise) return kakaoPromise;
+    kakaoPromise = new Promise(function (resolve) {
+      var s = document.createElement('script');
+      s.src = 'https://dapi.kakao.com/v2/maps/sdk.js?appkey=' + encodeURIComponent(key) + '&libraries=services&autoload=false';
+      s.async = true;
+      s.onload = function () {
+        if (window.kakao && window.kakao.maps && window.kakao.maps.load) {
+          window.kakao.maps.load(function () { resolve(window.kakao.maps); });
+        } else resolve(null);
+      };
+      s.onerror = function () { resolve(null); };
+      document.head.appendChild(s);
+    });
+    return kakaoPromise;
+  }
+  function ensureLeaflet() {
+    if (window.L && window.L.map) return Promise.resolve(window.L);
+    if (leafletPromise) return leafletPromise;
+    leafletPromise = new Promise(function (resolve) {
+      if (!document.querySelector('link[data-tp-leaflet]')) {
+        var lk = document.createElement('link');
+        lk.rel = 'stylesheet';
+        lk.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+        lk.setAttribute('data-tp-leaflet', '1');
+        document.head.appendChild(lk);
+      }
+      var s = document.createElement('script');
+      s.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+      s.async = true;
+      s.onload = function () { resolve(window.L || null); };
+      s.onerror = function () { resolve(null); };
+      document.head.appendChild(s);
+    });
+    return leafletPromise;
+  }
+
+  async function createMapAdapter(container, opts) {
+    opts = opts || {};
+    var key = (opts.kakaoKey || '').trim();
+    var centerLat = opts.lat || 37.5665;
+    var centerLng = opts.lng || 126.9780;
+    var kmaps = key ? await ensureKakao(key) : null;
+    if (kmaps) {
+      var kmap = new kmaps.Map(container, { center: new kmaps.LatLng(centerLat, centerLng), level: opts.level || 6 });
+      var placesSvc = kmaps.services ? new kmaps.services.Places() : null;
+      var geocoder = kmaps.services ? new kmaps.services.Geocoder() : null;
+      var markers = [];
+      var tempPin = null;
+      var infoWin = new kmaps.InfoWindow({ zIndex: 10 });
+      return {
+        provider: 'kakao',
+        relayout: function () { kmap.relayout(); },
+        setCenter: function (lat, lng, lv) { kmap.setCenter(new kmaps.LatLng(lat, lng)); if (lv) kmap.setLevel(lv); },
+        clearMarkers: function () { markers.forEach(function (m) { m.setMap(null); }); markers = []; infoWin.close(); },
+        addMarker: function (lat, lng, html, onClick) {
+          var mk = new kmaps.Marker({ map: kmap, position: new kmaps.LatLng(lat, lng) });
+          kmaps.event.addListener(mk, 'click', function () {
+            if (html) { infoWin.setContent(html); infoWin.open(kmap, mk); }
+            if (onClick) onClick();
+          });
+          markers.push(mk);
+        },
+        setTempPin: function (lat, lng) {
+          if (tempPin) tempPin.setMap(null);
+          tempPin = new kmaps.Marker({ map: kmap, position: new kmaps.LatLng(lat, lng) });
+        },
+        onClick: function (cb) {
+          kmaps.event.addListener(kmap, 'click', function (me) {
+            var lat = me.latLng.getLat(), lng = me.latLng.getLng();
+            if (geocoder) {
+              geocoder.coord2Address(lng, lat, function (res, status) {
+                var place = (status === kmaps.services.Status.OK && res && res[0])
+                  ? ((res[0].road_address && res[0].road_address.address_name) || (res[0].address && res[0].address.address_name) || '')
+                  : '';
+                cb({ lat: lat, lng: lng, place: place || (lat.toFixed(4) + ', ' + lng.toFixed(4)) });
+              });
+            } else cb({ lat: lat, lng: lng, place: lat.toFixed(4) + ', ' + lng.toFixed(4) });
+          });
+        },
+        searchPlaces: function (q) {
+          return new Promise(function (resolve) {
+            if (!placesSvc || !q) return resolve([]);
+            placesSvc.keywordSearch(q, function (data, status) {
+              if (status === kmaps.services.Status.OK && Array.isArray(data)) {
+                resolve(data.slice(0, 8).map(function (d) {
+                  return { place: d.place_name, address: d.road_address_name || d.address_name || '', lat: parseFloat(d.y), lng: parseFloat(d.x) };
+                }));
+              } else resolve([]);
+            });
+          });
+        }
+      };
+    }
+
+    var L = await ensureLeaflet();
+    if (!L) return null;
+    var lmap = L.map(container).setView([centerLat, centerLng], 12);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' }).addTo(lmap);
+    var lMarkers = [];
+    var lTemp = null;
+    return {
+      provider: 'leaflet',
+      relayout: function () { setTimeout(function () { lmap.invalidateSize(); }, 80); },
+      setCenter: function (lat, lng, lv) { lmap.setView([lat, lng], lv ? Math.max(10, 19 - lv) : 14); },
+      clearMarkers: function () { lMarkers.forEach(function (m) { lmap.removeLayer(m); }); lMarkers = []; },
+      addMarker: function (lat, lng, html, onClick) {
+        var mk = L.marker([lat, lng]).addTo(lmap);
+        if (html) mk.bindPopup(html);
+        if (onClick) mk.on('click', onClick);
+        lMarkers.push(mk);
+      },
+      setTempPin: function (lat, lng) {
+        if (lTemp) lmap.removeLayer(lTemp);
+        lTemp = L.circleMarker([lat, lng], { radius: 9, color: '#2563eb', fillColor: '#3b82f6', fillOpacity: 0.7 }).addTo(lmap);
+      },
+      onClick: function (cb) {
+        lmap.on('click', function (e) {
+          var lat = e.latlng.lat, lng = e.latlng.lng;
+          cb({ lat: lat, lng: lng, place: lat.toFixed(4) + ', ' + lng.toFixed(4) });
+        });
+      },
+      searchPlaces: function (q) {
+        if (!q) return Promise.resolve([]);
+        return fetch('https://nominatim.openstreetmap.org/search?format=json&limit=6&accept-language=ko&q=' + encodeURIComponent(q))
+          .then(function (r) { return r.ok ? r.json() : []; })
+          .then(function (arr) {
+            return (Array.isArray(arr) ? arr : []).map(function (it) {
+              return { place: (it.display_name || '').split(',')[0], address: it.display_name || '', lat: parseFloat(it.lat), lng: parseFloat(it.lon) };
+            });
+          })
+          .catch(function () { return []; });
+      }
+    };
+  }
+
+  // ==================== URL 파라미터 분기 (교사 화면 vs 학생 QR 화면) ====================
+  var params = new URLSearchParams(location.search);
+  var isJoinMode = params.get('join') === '1';
+
+  if (isJoinMode) {
+    initStudentMode();
+  } else {
+    initTeacherMode();
+  }
+
+  // ==================== 학생 QR 참여 모드 ====================
+  function initStudentMode() {
+    el('teacherView').style.display = 'none';
+    el('studentView').style.display = 'flex';
+
+    var roomCode = (params.get('room') || '').trim();
+    var apiUrl = (params.get('api') || '').trim();
+    var boardId = (params.get('board') || 'default').trim();
+    var boardTitle = (params.get('title') || '수업 메모보드').trim();
+    var layout = (params.get('mode') || 'wall').trim();
+    var groupsCount = parseInt(params.get('groups') || '0', 10) || 0;
+    var kakaoKey = (params.get('kkey') || '').trim();
+
+    el('stuBoardTitle').textContent = boardTitle;
+    var subEl = el('stuStatusSub');
+    var groupField = el('stuGroupField');
+    var groupSelect = el('stuGroupSelect');
+    var selectedColor = '#fef3c7';
+    var selectedLoc = null;
+    var stuMap = null;
+    var peerConn = null;
+
+    if (groupsCount >= 2) {
+      groupField.style.display = 'flex';
+      for (var g = 1; g <= groupsCount; g++) {
+        var o = document.createElement('option');
+        o.value = g + '모둠';
+        o.textContent = g + '모둠';
+        groupSelect.appendChild(o);
+      }
+      var oc = document.createElement('option');
+      oc.value = '공통';
+      oc.textContent = '공통 / 미지정';
+      groupSelect.appendChild(oc);
+    }
+
+    // 색상 선택
+    document.querySelectorAll('#stuColorRow .tp-swatch').forEach(function (b) {
+      b.addEventListener('click', function () {
+        document.querySelectorAll('#stuColorRow .tp-swatch').forEach(function (x) { x.classList.remove('active'); });
+        b.classList.add('active');
+        selectedColor = b.getAttribute('data-color') || '#fef3c7';
+      });
+    });
+
+    // 지도 모드일 때 지도 표시
+    if (layout === 'map') {
+      el('stuMapField').style.display = 'flex';
+      createMapAdapter(el('stuMapCanvas'), { kakaoKey: kakaoKey }).then(function (ad) {
+        stuMap = ad;
+        if (!ad) return;
+        ad.onClick(function (loc) {
+          selectedLoc = loc;
+          ad.setTempPin(loc.lat, loc.lng);
+          el('stuSelectedLocLabel').textContent = '선택된 위치: ' + loc.place;
+        });
+      });
+      async function runStuSearch() {
+        var q = (el('stuMapSearchInput').value || '').trim();
+        if (!q || !stuMap) return;
+        var resBox = el('stuMapSearchResults');
+        resBox.style.display = 'block';
+        resBox.innerHTML = '<div class="tp-map-res-item">검색 중...</div>';
+        var list = await stuMap.searchPlaces(q);
+        if (!list.length) { resBox.innerHTML = '<div class="tp-map-res-item">검색 결과가 없습니다.</div>'; return; }
+        resBox.innerHTML = '';
+        list.forEach(function (it) {
+          var b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'tp-map-res-item';
+          b.innerHTML = '<b>' + esc(it.place) + '</b><small>' + esc(it.address) + '</small>';
+          b.addEventListener('click', function () {
+            selectedLoc = { lat: it.lat, lng: it.lng, place: it.place };
+            stuMap.setTempPin(it.lat, it.lng);
+            stuMap.setCenter(it.lat, it.lng, 4);
+            el('stuSelectedLocLabel').textContent = '선택된 위치: ' + it.place;
+            resBox.style.display = 'none';
+          });
+          resBox.appendChild(b);
+        });
+      }
+      el('stuMapSearchBtn').addEventListener('click', runStuSearch);
+      el('stuMapSearchInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); runStuSearch(); } });
+    }
+
+    // PeerJS 연결 (P2P 무설정 실시간)
+    function connectPeer() {
+      if (!roomCode) {
+        if (apiUrl) subEl.textContent = '구글 시트 클라우드 보드에 연결되었습니다.';
+        else subEl.textContent = '방 코드가 없습니다. 선생님 화면의 QR 코드를 다시 스캔해 주세요.';
+        return;
+      }
+      if (typeof window.Peer !== 'function') {
+        setTimeout(connectPeer, 400);
+        return;
+      }
+      var peer = new window.Peer();
+      peer.on('open', function () {
+        var conn = peer.connect('tong-padlet-' + roomCode, { reliable: true });
+        conn.on('open', function () {
+          peerConn = conn;
+          subEl.textContent = '실시간 교실 보드(방 ' + roomCode + ')에 연결되었습니다!';
+        });
+        conn.on('error', function () {
+          if (apiUrl) subEl.textContent = '구글 시트 클라우드 모드로 전송합니다.';
+        });
+      });
+      peer.on('error', function () {
+        if (apiUrl) subEl.textContent = '구글 시트 클라우드 모드로 전송합니다.';
+      });
+    }
+    connectPeer();
+
+    function showStuFeedback(msg, ok) {
+      var fb = el('stuFeedback');
+      fb.textContent = msg;
+      fb.className = 'tp-feedback ' + (ok ? 'ok' : 'err');
+      fb.style.display = 'block';
+    }
+
+    function appendMyHistory(item) {
+      var box = el('stuMyNotes');
+      var card = document.createElement('div');
+      card.className = 'tp-card';
+      card.style.background = item.color || '#fef3c7';
+      card.innerHTML =
+        '<div class="tp-card-head"><span class="tp-card-author">' + esc(item.author) + '</span>' +
+        (item.group ? '<span class="tp-card-group">' + esc(item.group) + '</span>' : '') + '</div>' +
+        '<div class="tp-card-body">' + esc(parseMapTag(item.text).cleanText) + '</div>';
+      box.insertBefore(card, box.firstChild);
+    }
+
+    el('stuSubmitBtn').addEventListener('click', async function () {
+      var text = (el('stuMemoInput').value || '').trim();
+      var author = (el('stuAuthorInput').value || '').trim() || '익명';
+      var group = (groupsCount >= 2 && groupSelect) ? groupSelect.value : '';
+      if (!text) { showStuFeedback('메모 내용을 입력해 주세요.', false); return; }
+      if (layout === 'map' && !selectedLoc) { showStuFeedback('지도에서 위치를 먼저 선택해 주세요.', false); return; }
+
+      var finalText = (layout === 'map' && selectedLoc) ? encodeMapTag(text, selectedLoc) : text;
+      var item = {
+        id: uid(),
+        author: (group && group !== '공통') ? ('[' + group + '] ' + author) : author,
+        group: group || '공통',
+        color: selectedColor,
+        text: finalText,
+        likes: 0,
+        ts: Date.now()
+      };
+
+      var btn = el('stuSubmitBtn');
+      btn.disabled = true;
+      btn.textContent = '전송 중...';
+
+      var sent = false;
+      if (peerConn && peerConn.open) {
+        try {
+          peerConn.send({ type: 'memo_add', item: item });
+          sent = true;
+        } catch (e) {}
+      }
+
+      if (apiUrl) {
+        for (var attempt = 0; attempt < 3; attempt++) {
+          try {
+            var res = await fetch(apiUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({
+                action: 'memo_add',
+                boardId: boardId,
+                author: item.author,
+                color: item.color,
+                text: item.text
+              })
+            });
+            if (res.ok) { sent = true; break; }
+          } catch (e) {}
+          await new Promise(function (r) { setTimeout(r, 400 * (attempt + 1)); });
+        }
+      }
+
+      btn.disabled = false;
+      btn.textContent = '보드에 올리기';
+
+      if (sent) {
+        el('stuMemoInput').value = '';
+        appendMyHistory(item);
+        showStuFeedback('교실 보드에 성공적으로 올라갔습니다!', true);
+      } else {
+        showStuFeedback('연결이 불안정합니다. 선생님 보드가 열려 있는지 확인 후 다시 눌러 주세요.', false);
+      }
+    });
+  }
+
+  // ==================== 교사용 보드 모드 ====================
+  function initTeacherMode() {
+    var saved = {};
+    try { saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') || {}; } catch (e) {}
+
+    var state = {
+      title: saved.title || '오늘의 수업 메모보드',
+      layout: saved.layout || 'wall', // 'wall' | 'columns' | 'map'
+      groupCount: saved.groupCount || 4,
+      roomCode: saved.roomCode || String(Math.floor(1000 + Math.random() * 9000)),
+      apiUrl: params.get('api') || saved.apiUrl || '',
+      boardId: params.get('board') || saved.boardId || 'class-default',
+      kakaoKey: localStorage.getItem(KAKAO_STORAGE_KEY) || '',
+      memos: Array.isArray(saved.memos) ? saved.memos : [],
+      search: ''
+    };
+
+    var mapAdapter = null;
+    var pendingLoc = null;
+    var compColor = '#fef3c7';
+    var pollTimer = null;
+
+    function persist() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({
+          title: state.title,
+          layout: state.layout,
+          groupCount: state.groupCount,
+          roomCode: state.roomCode,
+          apiUrl: state.apiUrl,
+          boardId: state.boardId,
+          memos: state.memos
+        }));
+      } catch (e) {}
+    }
+
+    el('boardTitleInput').value = state.title;
+    el('groupCountSelect').value = String(state.groupCount);
+
+    function extractGroup(memo) {
+      if (memo.group && memo.group !== '공통') return memo.group;
+      var m = String(memo.author || '').match(/^\[([^\]]+)\]\s*/);
+      return m ? m[1] : '공통';
+    }
+    function cleanAuthor(memo) {
+      return String(memo.author || '익명').replace(/^\[[^\]]+\]\s*/, '');
+    }
+
+    function filteredMemos() {
+      var q = (state.search || '').trim().toLowerCase();
+      if (!q) return state.memos;
+      return state.memos.filter(function (m) {
+        var parsed = parseMapTag(m.text);
+        return (
+          String(m.author || '').toLowerCase().indexOf(q) >= 0 ||
+          parsed.cleanText.toLowerCase().indexOf(q) >= 0 ||
+          parsed.place.toLowerCase().indexOf(q) >= 0
+        );
+      });
+    }
+
+    function buildCardHtml(m) {
+      var parsed = parseMapTag(m.text);
+      var grp = extractGroup(m);
+      var timeStr = m.ts ? new Date(m.ts).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }) : '';
+      return (
+        '<article class="tp-card" style="background:' + esc(m.color || '#fef3c7') + '" data-id="' + esc(m.id) + '">' +
+          '<div class="tp-card-head">' +
+            '<span class="tp-card-author">' + esc(cleanAuthor(m)) + '</span>' +
+            (grp && grp !== '공통' ? '<span class="tp-card-group">' + esc(grp) + '</span>' : '') +
+          '</div>' +
+          '<div class="tp-card-body">' + esc(parsed.cleanText) + '</div>' +
+          (parsed.place ? '<div class="tp-card-loc">위치: ' + esc(parsed.place) + '</div>' : '') +
+          '<div class="tp-card-foot">' +
+            '<span>' + esc(timeStr) + '</span>' +
+            '<div class="tp-card-btns">' +
+              '<button type="button" class="tp-like-btn" data-like="' + esc(m.id) + '">♥ ' + (m.likes || 0) + '</button>' +
+              '<button type="button" class="tp-del-btn" data-del="' + esc(m.id) + '">삭제</button>' +
+            '</div>' +
+          '</div>' +
+        '</article>'
+      );
+    }
+
+    function bindCardEvents(root) {
+      root.querySelectorAll('[data-like]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var id = btn.getAttribute('data-like');
+          var target = state.memos.find(function (x) { return x.id === id; });
+          if (target) { target.likes = (target.likes || 0) + 1; persist(); renderBoard(); }
+        });
+      });
+      root.querySelectorAll('[data-del]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var id = btn.getAttribute('data-del');
+          state.memos = state.memos.filter(function (x) { return x.id !== id; });
+          persist();
+          renderBoard();
+        });
+      });
+    }
+
+    function renderMapPins(list) {
+      if (!mapAdapter) return;
+      mapAdapter.clearMarkers();
+      var mapNotes = [];
+      list.forEach(function (m) {
+        var p = parseMapTag(m.text);
+        if (typeof p.lat === 'number' && typeof p.lng === 'number') {
+          mapNotes.push({ memo: m, parsed: p });
+          var html = '<div style="padding:8px 10px;max-width:220px;font-size:12px;"><b>' + esc(cleanAuthor(m)) + '</b><br>' +
+            esc(p.cleanText) + (p.place ? '<br><span style="color:#2563eb;">' + esc(p.place) + '</span>' : '') + '</div>';
+          mapAdapter.addMarker(p.lat, p.lng, html);
+        }
+      });
+      var side = el('mapNoteList');
+      if (!mapNotes.length) {
+        side.innerHTML = '<div class="tp-empty" style="padding:24px 12px;">아직 지도에 등록된 메모가 없습니다.<br>지도를 클릭하거나 장소를 검색해 메모를 남겨 보세요.</div>';
+      } else {
+        side.innerHTML = mapNotes.map(function (x) { return buildCardHtml(x.memo); }).join('');
+        bindCardEvents(side);
+      }
+    }
+
+    function renderBoard() {
+      var list = filteredMemos();
+      el('memoCountPill').textContent = '총 ' + state.memos.length + '개';
+
+      document.querySelectorAll('.tp-mode-btn').forEach(function (b) {
+        b.classList.toggle('active', b.getAttribute('data-layout') === state.layout);
+      });
+      el('groupCountWrap').style.display = state.layout === 'columns' ? 'inline-flex' : 'none';
+      el('wallSection').style.display = state.layout === 'wall' ? 'grid' : 'none';
+      el('columnsSection').style.display = state.layout === 'columns' ? 'grid' : 'none';
+      el('mapSection').style.display = state.layout === 'map' ? 'grid' : 'none';
+
+      if (state.layout === 'wall') {
+        var wall = el('wallSection');
+        if (!list.length) {
+          wall.innerHTML = '<div class="tp-empty">아직 올라온 메모가 없습니다.<br><b>[+ 새 메모 작성]</b>으로 주제를 올리거나 <b>[QR 학생 참여]</b>로 학생들과 실시간 보드를 시작해 보세요.</div>';
+        } else {
+          wall.innerHTML = list.map(buildCardHtml).join('');
+          bindCardEvents(wall);
+        }
+      } else if (state.layout === 'columns') {
+        var cols = el('columnsSection');
+        var names = [];
+        for (var g = 1; g <= state.groupCount; g++) names.push(g + '모둠');
+        names.push('공통');
+        cols.innerHTML = names.map(function (name) {
+          var sub = list.filter(function (m) {
+            var mg = extractGroup(m);
+            return name === '공통' ? (names.indexOf(mg) < 0 || mg === '공통') : mg === name;
+          });
+          return (
+            '<div class="tp-col-box">' +
+              '<div class="tp-col-head"><span>' + esc(name) + '</span><span class="tp-col-count">' + sub.length + '</span></div>' +
+              (sub.length ? sub.map(buildCardHtml).join('') : '<div style="font-size:0.78rem;color:#64748b;padding:12px 4px;">등록된 메모 없음</div>') +
+            '</div>'
+          );
+        }).join('');
+        bindCardEvents(cols);
+      } else if (state.layout === 'map') {
+        if (!mapAdapter) {
+          createMapAdapter(el('teacherMapCanvas'), { kakaoKey: state.kakaoKey }).then(function (ad) {
+            mapAdapter = ad;
+            if (!ad) return;
+            el('mapProviderBadge').textContent = ad.provider === 'kakao' ? '카카오맵 연결됨' : '무료 지도 모드 (OSM)';
+            ad.onClick(function (loc) {
+              pendingLoc = loc;
+              ad.setTempPin(loc.lat, loc.lng);
+              showToast('위치 선택됨: ' + loc.place + ' ([+ 이 위치에 메모]를 눌러 작성하세요)');
+            });
+            renderMapPins(list);
+          });
+        } else {
+          mapAdapter.relayout();
+          renderMapPins(list);
+        }
+      }
+    }
+
+    // PeerJS 교사용 호스트 시작
+    function startPeerHost() {
+      var badge = el('connStatusBadge');
+      if (typeof window.Peer !== 'function') {
+        setTimeout(startPeerHost, 400);
+        return;
+      }
+      var peer = new window.Peer('tong-padlet-' + state.roomCode);
+      peer.on('open', function () {
+        badge.textContent = state.apiUrl
+          ? ('실시간 방 ' + state.roomCode + ' + 구글 시트 연동')
+          : ('실시간 방 ' + state.roomCode + ' 활성 (QR 참여 가능)');
+        badge.classList.add('is-live');
+      });
+      peer.on('connection', function (conn) {
+        conn.on('data', function (msg) {
+          if (msg && msg.type === 'memo_add' && msg.item) {
+            if (!state.memos.some(function (m) { return m.id === msg.item.id; })) {
+              state.memos.unshift(msg.item);
+              persist();
+              renderBoard();
+              showToast('새 메모 도착: ' + cleanAuthor(msg.item));
+            }
+          }
+        });
+      });
+      peer.on('error', function (err) {
+        if (err && err.type === 'unavailable-id') {
+          state.roomCode = String(Math.floor(1000 + Math.random() * 9000));
+          persist();
+          startPeerHost();
+        } else {
+          badge.textContent = state.apiUrl ? '구글 시트 연동 모드' : '로컬 모드 (방 재연결 중)';
+        }
+      });
+    }
+    startPeerHost();
+
+    // Google Apps Script 지터 폴링 (8~14초 분산, 동시 접속 부하 완화)
+    async function syncFromSheet(silent) {
+      if (!state.apiUrl) return;
+      try {
+        var url = state.apiUrl + (state.apiUrl.indexOf('?') >= 0 ? '&' : '?') + 'action=memo_list&boardId=' + encodeURIComponent(state.boardId);
+        var res = await fetch(url);
+        if (!res.ok) return;
+        var data = await res.json();
+        var rows = Array.isArray(data.memos) ? data.memos : (Array.isArray(data.rows) ? data.rows : []);
+        if (rows.length) {
+          rows.forEach(function (r) {
+            var id = r.id || ('s_' + (r.ts || r.timestamp || '') + '_' + String(r.text || '').slice(0, 12));
+            if (!state.memos.some(function (m) { return m.id === id; })) {
+              state.memos.unshift({
+                id: id,
+                author: r.author || '익명',
+                color: r.color || '#fef3c7',
+                text: r.text || '',
+                likes: Number(r.likes) || 0,
+                ts: r.ts || Date.now()
+              });
+            }
+          });
+          persist();
+          renderBoard();
+        }
+        if (!silent) showToast('시트에서 최신 메모를 불러왔습니다.');
+      } catch (e) {}
+    }
+    function scheduleNextPoll() {
+      clearTimeout(pollTimer);
+      if (!state.apiUrl) return;
+      var jitterMs = 8000 + Math.floor(Math.random() * 6000);
+      pollTimer = setTimeout(function () {
+        syncFromSheet(true).then(scheduleNextPoll);
+      }, jitterMs);
+    }
+    if (state.apiUrl) { syncFromSheet(true); scheduleNextPoll(); }
+
+    // 모달 열기/닫기
+    function openModal(id) { el(id).classList.add('show'); }
+    function closeModal(id) { el(id).classList.remove('show'); }
+    document.querySelectorAll('[data-close]').forEach(function (b) {
+      b.addEventListener('click', function () { closeModal(b.getAttribute('data-close')); });
+    });
+    document.querySelectorAll('.tp-modal').forEach(function (m) {
+      m.addEventListener('click', function (e) { if (e.target === m) m.classList.remove('show'); });
+    });
+
+    // 이벤트 바인딩
+    el('boardTitleInput').addEventListener('input', function () { state.title = this.value; persist(); });
+    el('searchInput').addEventListener('input', function () { state.search = this.value; renderBoard(); });
+    el('groupCountSelect').addEventListener('change', function () { state.groupCount = parseInt(this.value, 10) || 4; persist(); renderBoard(); });
+
+    document.querySelectorAll('.tp-mode-btn').forEach(function (b) {
+      b.addEventListener('click', function () {
+        state.layout = b.getAttribute('data-layout');
+        persist();
+        renderBoard();
+      });
+    });
+
+    function openCompose(withLoc) {
+      var sel = el('compGroup');
+      sel.innerHTML = '<option value="공통">공통 / 미지정</option>';
+      for (var g = 1; g <= state.groupCount; g++) {
+        sel.innerHTML += '<option value="' + g + '모둠">' + g + '모둠</option>';
+      }
+      if (withLoc && pendingLoc) {
+        el('compLocRow').style.display = 'flex';
+        el('compLocLabel').textContent = pendingLoc.place;
+      } else {
+        el('compLocRow').style.display = 'none';
+      }
+      el('compText').value = '';
+      openModal('composeModal');
+      setTimeout(function () { el('compText').focus(); }, 60);
+    }
+
+    el('openComposeBtn').addEventListener('click', function () { openCompose(state.layout === 'map' && Boolean(pendingLoc)); });
+    el('mapAddNoteBtn').addEventListener('click', function () {
+      if (!pendingLoc) { showToast('먼저 지도를 클릭하거나 장소를 검색해 위치를 선택해 주세요.'); return; }
+      openCompose(true);
+    });
+
+    document.querySelectorAll('#compColorRow .tp-swatch').forEach(function (b) {
+      b.addEventListener('click', function () {
+        document.querySelectorAll('#compColorRow .tp-swatch').forEach(function (x) { x.classList.remove('active'); });
+        b.classList.add('active');
+        compColor = b.getAttribute('data-color') || '#fef3c7';
+      });
+    });
+
+    el('compSaveBtn').addEventListener('click', function () {
+      var text = (el('compText').value || '').trim();
+      var author = (el('compAuthor').value || '').trim() || '선생님';
+      var grp = el('compGroup').value || '공통';
+      if (!text) { showToast('메모 내용을 입력해 주세요.'); return; }
+      var finalText = (el('compLocRow').style.display !== 'none' && pendingLoc) ? encodeMapTag(text, pendingLoc) : text;
+      var item = {
+        id: uid(),
+        author: grp !== '공통' ? ('[' + grp + '] ' + author) : author,
+        group: grp,
+        color: compColor,
+        text: finalText,
+        likes: 0,
+        ts: Date.now()
+      };
+      state.memos.unshift(item);
+      persist();
+      closeModal('composeModal');
+      renderBoard();
+      showToast('메모를 게시했습니다.');
+    });
+
+    // 지도 검색
+    async function runTeacherMapSearch() {
+      var q = (el('mapSearchInput').value || '').trim();
+      if (!q || !mapAdapter) return;
+      var box = el('mapSearchResults');
+      box.style.display = 'block';
+      box.innerHTML = '<div class="tp-map-res-item">검색 중...</div>';
+      var list = await mapAdapter.searchPlaces(q);
+      if (!list.length) { box.innerHTML = '<div class="tp-map-res-item">검색 결과가 없습니다.</div>'; return; }
+      box.innerHTML = '';
+      list.forEach(function (it) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'tp-map-res-item';
+        b.innerHTML = '<b>' + esc(it.place) + '</b><small>' + esc(it.address) + '</small>';
+        b.addEventListener('click', function () {
+          pendingLoc = { lat: it.lat, lng: it.lng, place: it.place };
+          mapAdapter.setTempPin(it.lat, it.lng);
+          mapAdapter.setCenter(it.lat, it.lng, 4);
+          box.style.display = 'none';
+          showToast('위치 선택: ' + it.place);
+        });
+        box.appendChild(b);
+      });
+    }
+    el('mapSearchBtn').addEventListener('click', runTeacherMapSearch);
+    el('mapSearchInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); runTeacherMapSearch(); } });
+
+    // QR 학생 참여 모달
+    el('openQrBtn').addEventListener('click', function () {
+      var base = location.origin + location.pathname;
+      var q = new URLSearchParams();
+      q.set('join', '1');
+      q.set('room', state.roomCode);
+      q.set('title', state.title);
+      q.set('mode', state.layout);
+      if (state.layout === 'columns') q.set('groups', String(state.groupCount));
+      if (state.apiUrl) { q.set('api', state.apiUrl); q.set('board', state.boardId); }
+      if (state.layout === 'map' && state.kakaoKey) q.set('kkey', state.kakaoKey);
+      var joinUrl = base + '?' + q.toString();
+
+      el('qrRoomCodeText').textContent = state.roomCode;
+      el('qrJoinUrlInput').value = joinUrl;
+      var wrap = el('qrCanvasWrap');
+      wrap.innerHTML = '';
+      if (typeof window.qrcode === 'function') {
+        var qr = window.qrcode(0, 'M');
+        qr.addData(joinUrl);
+        qr.make();
+        wrap.innerHTML = qr.createSvgTag({ cellSize: 5, margin: 2 });
+      }
+      openModal('qrModal');
+    });
+
+    el('copyJoinUrlBtn').addEventListener('click', function () {
+      navigator.clipboard.writeText(el('qrJoinUrlInput').value).then(function () {
+        showToast('학생 참여 링크를 복사했습니다.');
+      });
+    });
+
+    // 설정 모달
+    el('openSettingsBtn').addEventListener('click', function () {
+      el('apiUrlInput').value = state.apiUrl;
+      el('boardIdInput').value = state.boardId;
+      el('kakaoKeyInput').value = state.kakaoKey;
+      openModal('settingsModal');
+    });
+    el('saveSettingsBtn').addEventListener('click', function () {
+      state.apiUrl = (el('apiUrlInput').value || '').trim();
+      state.boardId = (el('boardIdInput').value || '').trim() || 'class-default';
+      state.kakaoKey = (el('kakaoKeyInput').value || '').trim();
+      try { localStorage.setItem(KAKAO_STORAGE_KEY, state.kakaoKey); } catch (e) {}
+      persist();
+      mapAdapter = null;
+      closeModal('settingsModal');
+      renderBoard();
+      if (state.apiUrl) { syncFromSheet(false); scheduleNextPoll(); }
+      showToast('설정을 저장했습니다.');
+    });
+
+    // A4 PDF 보고서 출력
+    el('exportPdfBtn').addEventListener('click', function () {
+      var list = state.memos;
+      var now = new Date().toLocaleString('ko-KR');
+      var modeLabel = state.layout === 'map' ? '지도 보드' : (state.layout === 'columns' ? '모둠 칼럼' : '담벼락');
+      var rep = el('printReport');
+      rep.innerHTML =
+        '<div class="tp-rep-head">' +
+          '<h1>' + esc(state.title) + '</h1>' +
+          '<div class="tp-rep-meta">' +
+            '<span>출력 일시: ' + esc(now) + '</span>' +
+            '<span>보드 유형: ' + esc(modeLabel) + '</span>' +
+            '<span>총 메모 수: ' + list.length + '건</span>' +
+          '</div>' +
+        '</div>' +
+        '<div class="tp-rep-grid">' +
+          (list.length ? list.map(function (m) {
+            var p = parseMapTag(m.text);
+            return (
+              '<div class="tp-rep-card" style="background:' + esc(m.color || '#ffffff') + '">' +
+                '<div class="tp-rep-card-head"><span>' + esc(m.author || '익명') + '</span><span>♥ ' + (m.likes || 0) + '</span></div>' +
+                '<div class="tp-rep-card-body">' + esc(p.cleanText) + '</div>' +
+                (p.place ? '<div class="tp-rep-card-loc">위치: ' + esc(p.place) + '</div>' : '') +
+              '</div>'
+            );
+          }).join('') : '<p>등록된 메모가 없습니다.</p>') +
+        '</div>';
+      window.print();
+    });
+
+    // CSV 저장
+    el('exportCsvBtn').addEventListener('click', function () {
+      if (!state.memos.length) { showToast('내보낼 메모가 없습니다.'); return; }
+      var rows = [['작성자', '모둠', '내용', '지도위치', '좋아요', '시각']];
+      state.memos.forEach(function (m) {
+        var p = parseMapTag(m.text);
+        rows.push([
+          cleanAuthor(m), extractGroup(m), p.cleanText, p.place,
+          String(m.likes || 0), m.ts ? new Date(m.ts).toLocaleString('ko-KR') : ''
+        ]);
+      });
+      var csv = '\uFEFF' + rows.map(function (r) {
+        return r.map(function (c) { return '"' + String(c || '').replace(/"/g, '""') + '"'; }).join(',');
+      }).join('\r\n');
+      var blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = (state.title || 'tong-padlet') + '.csv';
+      a.click();
+    });
+
+    // 샘플 채우기 & 전체 비우기
+    el('fillDemoBtn').addEventListener('click', function () {
+      var samples = [
+        { author: '[1모둠] 김민수', group: '1모둠', color: '#fef3c7', text: '경복궁 근정전의 비례와 대칭 구조를 사진으로 조사했습니다. [[MAP:37.579617,126.977041|경복궁]]', likes: 5 },
+        { author: '[2모둠] 이서연', group: '2모둠', color: '#dbeafe', text: '남산서울타워에서 바라본 한강 교량의 포물선 아치 구조를 정리했어요. [[MAP:37.551169,126.988227|남산서울타워]]', likes: 8 },
+        { author: '[3모둠] 박지훈', group: '3모둠', color: '#dcfce7', text: '조건부 확률을 날씨 예보와 의료 검사 사례로 비교해 보니 이해가 쉬웠습니다.', likes: 4 },
+        { author: '[4모둠] 최유진', group: '4모둠', color: '#fce7f3', text: '다음 시간에는 모둠별로 발표 자료를 3분씩 공유하면 좋겠습니다!', likes: 6 }
+      ];
+      samples.forEach(function (s) {
+        state.memos.unshift({ id: uid(), author: s.author, group: s.group, color: s.color, text: s.text, likes: s.likes, ts: Date.now() });
+      });
+      persist();
+      renderBoard();
+      showToast('수업 샘플 메모 4건을 채웠습니다.');
+    });
+
+    el('clearAllBtn').addEventListener('click', function () {
+      if (!state.memos.length) return;
+      if (!confirm('현재 보드의 메모를 모두 비울까요?')) return;
+      state.memos = [];
+      persist();
+      renderBoard();
+      showToast('보드를 비웠습니다.');
+    });
+
+    el('refreshBtn').addEventListener('click', function () {
+      if (state.apiUrl) syncFromSheet(false);
+      else showToast('현재 실시간 P2P 방(' + state.roomCode + ')이 자동 동기화 중입니다.');
+    });
+
+    renderBoard();
+  }
+})();

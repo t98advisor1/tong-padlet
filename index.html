@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>T-ong 패들렛 | 실시간 수업 메모보드 · 지도 보드</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./qr-lib.js"></script>
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" defer></script>
+</head>
+<body>
+  <!-- ===================== 교사용 전체화면 패들렛 보드 ===================== -->
+  <div id="teacherView" class="tp-app">
+    <header class="tp-header no-print">
+      <div class="tp-brand">
+        <span class="tp-logo">P</span>
+        <div class="tp-brand-txt">
+          <input type="text" id="boardTitleInput" class="tp-title-input" value="오늘의 수업 메모보드" aria-label="보드 제목">
+          <span class="tp-conn-badge" id="connStatusBadge">실시간 방 준비 중...</span>
+        </div>
+      </div>
+
+      <div class="tp-mode-switch" role="tablist" aria-label="보드 보기 모드">
+        <button type="button" class="tp-mode-btn active" data-layout="wall">담벼락</button>
+        <button type="button" class="tp-mode-btn" data-layout="columns">모둠 칼럼</button>
+        <button type="button" class="tp-mode-btn" data-layout="map">지도 보드</button>
+      </div>
+
+      <div class="tp-actions">
+        <button type="button" class="tp-btn tp-btn-qr" id="openQrBtn">QR 학생 참여</button>
+        <button type="button" class="tp-btn tp-btn-pdf" id="exportPdfBtn" title="현재 보드 결과를 A4 PDF 보고서로 출력/저장">PDF 출력</button>
+        <button type="button" class="tp-btn tp-btn-ghost" id="openSettingsBtn">연동 · 설정</button>
+        <a href="https://t98advisor1.github.io/tong-menti/" target="_blank" rel="noopener noreferrer" class="tp-btn tp-btn-accent">멘티미터 ↗</a>
+        <a href="https://t-ong.vercel.app/" target="_blank" rel="noopener noreferrer" class="tp-btn tp-btn-ghost">T-ong ↗</a>
+      </div>
+    </header>
+
+    <!-- 서브 툴바: 빠른 작성 · 검색 · 모둠 수 · 데모/CSV -->
+    <div class="tp-subbar no-print">
+      <div class="tp-sub-left">
+        <button type="button" class="tp-btn tp-btn-primary" id="openComposeBtn">+ 새 메모 작성</button>
+        <div class="tp-group-ctrl" id="groupCountWrap" style="display:none;">
+          <label for="groupCountSelect">모둠 수</label>
+          <select id="groupCountSelect">
+            <option value="2">2모둠</option>
+            <option value="3">3모둠</option>
+            <option value="4" selected>4모둠</option>
+            <option value="5">5모둠</option>
+            <option value="6">6모둠</option>
+          </select>
+        </div>
+        <input type="search" id="searchInput" class="tp-search" placeholder="메모·작성자·장소 검색...">
+      </div>
+      <div class="tp-sub-right">
+        <span class="tp-count-pill" id="memoCountPill">총 0개</span>
+        <button type="button" class="tp-btn tp-btn-xs" id="refreshBtn" title="시트에서 최신 메모 불러오기">새로고침</button>
+        <button type="button" class="tp-btn tp-btn-xs" id="exportCsvBtn">CSV 저장</button>
+        <button type="button" class="tp-btn tp-btn-xs" id="fillDemoBtn">샘플 채우기</button>
+        <button type="button" class="tp-btn tp-btn-xs tp-btn-danger-outline" id="clearAllBtn">전체 비우기</button>
+      </div>
+    </div>
+
+    <!-- 메인 보드 캔버스 -->
+    <main class="tp-main no-print">
+      <!-- 1. 담벼락 모드 -->
+      <section id="wallSection" class="tp-wall-grid"></section>
+
+      <!-- 2. 모둠 칼럼 모드 -->
+      <section id="columnsSection" class="tp-columns-grid" style="display:none;"></section>
+
+      <!-- 3. 지도 보드 모드 -->
+      <section id="mapSection" class="tp-map-layout" style="display:none;">
+        <div class="tp-map-left">
+          <div class="tp-map-bar">
+            <input type="text" id="mapSearchInput" class="tp-input" placeholder="장소·학교·지역 검색 후 Enter (예: 경복궁, 서울시청)">
+            <button type="button" class="tp-btn tp-btn-primary" id="mapSearchBtn">검색</button>
+            <span class="tp-map-provider" id="mapProviderBadge">지도 불러오는 중...</span>
+          </div>
+          <div id="mapSearchResults" class="tp-map-results" style="display:none;"></div>
+          <div id="teacherMapCanvas" class="tp-map-canvas"></div>
+          <div class="tp-map-hint">지도를 클릭하거나 장소를 검색하면 바로 해당 위치에 메모 핀을 꽂을 수 있습니다.</div>
+        </div>
+        <aside class="tp-map-side">
+          <div class="tp-map-side-head">
+            <b>지도 위 메모 목록</b>
+            <button type="button" class="tp-btn tp-btn-xs tp-btn-primary" id="mapAddNoteBtn">+ 이 위치에 메모</button>
+          </div>
+          <div id="mapNoteList" class="tp-map-note-list"></div>
+        </aside>
+      </section>
+    </main>
+
+    <!-- 인쇄 / PDF 전용 A4 보고서 영역 -->
+    <section id="printReport" class="tp-print-only" aria-hidden="true"></section>
+  </div>
+
+  <!-- ===================== 학생용 QR 참여 화면 ===================== -->
+  <div id="studentView" class="tp-stu-app" style="display:none;">
+    <div class="tp-stu-card">
+      <div class="tp-stu-head">
+        <span class="tp-stu-kicker">T-ong 실시간 수업 메모보드 · 학생 참여</span>
+        <h1 id="stuBoardTitle">수업 메모보드</h1>
+        <p id="stuStatusSub" class="tp-stu-sub">실시간 보드에 연결 중입니다...</p>
+      </div>
+
+      <div class="tp-stu-form">
+        <div class="tp-field" id="stuGroupField" style="display:none;">
+          <label for="stuGroupSelect">모둠 선택</label>
+          <select id="stuGroupSelect" class="tp-input"></select>
+        </div>
+
+        <div class="tp-field">
+          <label for="stuAuthorInput">이름 / 별명</label>
+          <input type="text" id="stuAuthorInput" class="tp-input" placeholder="예: 1번 김민수 (비우면 익명)" maxlength="30">
+        </div>
+
+        <div class="tp-field" id="stuMapField" style="display:none;">
+          <label>지도 위치 선택 (검색 또는 지도 터치)</label>
+          <div class="tp-map-bar">
+            <input type="text" id="stuMapSearchInput" class="tp-input" placeholder="장소 검색 (예: 남산타워)">
+            <button type="button" class="tp-btn tp-btn-primary" id="stuMapSearchBtn">검색</button>
+          </div>
+          <div id="stuMapSearchResults" class="tp-map-results" style="display:none;"></div>
+          <div id="stuMapCanvas" class="tp-stu-map"></div>
+          <div id="stuSelectedLocLabel" class="tp-loc-pill">선택된 위치 없음 (지도를 터치하세요)</div>
+        </div>
+
+        <div class="tp-field">
+          <label>메모지 색상</label>
+          <div class="tp-color-row" id="stuColorRow">
+            <button type="button" class="tp-swatch active" data-color="#fef3c7" style="background:#fef3c7"></button>
+            <button type="button" class="tp-swatch" data-color="#dbeafe" style="background:#dbeafe"></button>
+            <button type="button" class="tp-swatch" data-color="#dcfce7" style="background:#dcfce7"></button>
+            <button type="button" class="tp-swatch" data-color="#fce7f3" style="background:#fce7f3"></button>
+            <button type="button" class="tp-swatch" data-color="#ede9fe" style="background:#ede9fe"></button>
+            <button type="button" class="tp-swatch" data-color="#ffffff" style="background:#ffffff"></button>
+          </div>
+        </div>
+
+        <div class="tp-field">
+          <label for="stuMemoInput">메모 내용</label>
+          <textarea id="stuMemoInput" class="tp-input tp-textarea" rows="4" placeholder="생각, 질문, 조사한 내용을 자유롭게 적어 올리세요."></textarea>
+        </div>
+
+        <button type="button" class="tp-btn tp-btn-primary tp-btn-full" id="stuSubmitBtn">보드에 올리기</button>
+        <div id="stuFeedback" class="tp-feedback" style="display:none;"></div>
+      </div>
+
+      <div class="tp-stu-history">
+        <h3>내가 올린 메모</h3>
+        <div id="stuMyNotes" class="tp-stu-my-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== 모달: 새 메모 작성 ===================== -->
+  <div class="tp-modal" id="composeModal">
+    <div class="tp-modal-card">
+      <div class="tp-modal-head">
+        <h3>새 메모 작성</h3>
+        <button type="button" class="tp-close" data-close="composeModal">&times;</button>
+      </div>
+      <div class="tp-modal-body">
+        <div class="tp-field-row">
+          <div class="tp-field">
+            <label for="compAuthor">작성자</label>
+            <input type="text" id="compAuthor" class="tp-input" value="선생님" maxlength="30">
+          </div>
+          <div class="tp-field">
+            <label for="compGroup">모둠 / 구역</label>
+            <select id="compGroup" class="tp-input"></select>
+          </div>
+        </div>
+        <div class="tp-field" id="compLocRow" style="display:none;">
+          <label>지도 위치</label>
+          <div id="compLocLabel" class="tp-loc-pill">위치 미선택</div>
+        </div>
+        <div class="tp-field">
+          <label>카드 색상</label>
+          <div class="tp-color-row" id="compColorRow">
+            <button type="button" class="tp-swatch active" data-color="#fef3c7" style="background:#fef3c7"></button>
+            <button type="button" class="tp-swatch" data-color="#dbeafe" style="background:#dbeafe"></button>
+            <button type="button" class="tp-swatch" data-color="#dcfce7" style="background:#dcfce7"></button>
+            <button type="button" class="tp-swatch" data-color="#fce7f3" style="background:#fce7f3"></button>
+            <button type="button" class="tp-swatch" data-color="#ede9fe" style="background:#ede9fe"></button>
+            <button type="button" class="tp-swatch" data-color="#ffffff" style="background:#ffffff"></button>
+          </div>
+        </div>
+        <div class="tp-field">
+          <label for="compText">메모 내용</label>
+          <textarea id="compText" class="tp-input tp-textarea" rows="4" placeholder="수업 질문이나 안내 메모를 입력하세요."></textarea>
+        </div>
+      </div>
+      <div class="tp-modal-foot">
+        <button type="button" class="tp-btn tp-btn-ghost" data-close="composeModal">취소</button>
+        <button type="button" class="tp-btn tp-btn-primary" id="compSaveBtn">보드에 게시</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== 모달: QR 학생 참여 ===================== -->
+  <div class="tp-modal" id="qrModal">
+    <div class="tp-modal-card tp-modal-qr">
+      <div class="tp-modal-head">
+        <h3>학생 QR 실시간 참여</h3>
+        <button type="button" class="tp-close" data-close="qrModal">&times;</button>
+      </div>
+      <div class="tp-modal-body tp-qr-body">
+        <p class="tp-qr-desc">학생들이 스마트폰 카메라로 아래 QR 코드를 스캔하면 별도 로그인 없이 바로 메모를 올릴 수 있습니다.</p>
+        <div id="qrCanvasWrap" class="tp-qr-box"></div>
+        <div class="tp-room-code-bar">
+          <span>방 코드</span>
+          <strong id="qrRoomCodeText">-</strong>
+        </div>
+        <div class="tp-copy-row">
+          <input type="text" id="qrJoinUrlInput" class="tp-input" readonly>
+          <button type="button" class="tp-btn tp-btn-primary" id="copyJoinUrlBtn">링크 복사</button>
+        </div>
+        <p class="tp-qr-tip" id="qrModeNote">실시간 무설정 P2P 모드 활성화 중 (학교 방화벽으로 차단 시 [연동·설정]에서 구글 시트 웹앱 URL을 연결하세요.)</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== 모달: 연동 및 설정 ===================== -->
+  <div class="tp-modal" id="settingsModal">
+    <div class="tp-modal-card">
+      <div class="tp-modal-head">
+        <h3>클라우드 연동 · 카카오맵 설정</h3>
+        <button type="button" class="tp-close" data-close="settingsModal">&times;</button>
+      </div>
+      <div class="tp-modal-body">
+        <div class="tp-field">
+          <label for="apiUrlInput">Google Apps Script 웹앱 URL (선택 · T-ong 마스터 시트 호환)</label>
+          <input type="url" id="apiUrlInput" class="tp-input" placeholder="https://script.google.com/macros/s/.../exec">
+          <small class="tp-help">입력하지 않아도 무설정 실시간 P2P 방으로 바로 수업할 수 있습니다. 시트에 영구 저장하거나 대규모 동시 접속 시 연결하세요.</small>
+        </div>
+        <div class="tp-field">
+          <label for="boardIdInput">보드 식별 ID (시트 연동 시 반·수업별 구분)</label>
+          <input type="text" id="boardIdInput" class="tp-input" placeholder="예: class-2-2">
+        </div>
+        <div class="tp-field">
+          <label for="kakaoKeyInput">카카오맵 JavaScript 키 (선택 · 미입력 시 무료 지도 자동 사용)</label>
+          <input type="text" id="kakaoKeyInput" class="tp-input" placeholder="카카오 개발자 콘솔의 JavaScript 키 (Web 도메인에 https://t98advisor1.github.io 등록)">
+          <small class="tp-help">키는 이 브라우저에만 저장되며, 미입력 시 OpenStreetMap 무료 지도로 즉시 동작합니다.</small>
+        </div>
+      </div>
+      <div class="tp-modal-foot">
+        <button type="button" class="tp-btn tp-btn-ghost" data-close="settingsModal">닫기</button>
+        <button type="button" class="tp-btn tp-btn-primary" id="saveSettingsBtn">설정 저장</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="tp-toast" role="status" aria-live="polite"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
