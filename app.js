@@ -386,18 +386,47 @@
     });
   }
 
-  // ==================== 교사용 보드 모드 ====================
+  // ==================== 교사용 보드 모드 (멀티 보드 보관함 + ?b= 새 창 독립 지원) ====================
   function initTeacherMode() {
+    var BOARDS_INDEX_KEY = 'tong_padlet_boards_index_v2';
+    var BOARD_PREFIX = 'tong_padlet_board_';
+    var LAST_BOARD_KEY = 'tong_padlet_last_board_id_v2';
+
+    function readIndex() {
+      try {
+        var arr = JSON.parse(localStorage.getItem(BOARDS_INDEX_KEY) || '[]');
+        return Array.isArray(arr) ? arr : [];
+      } catch (e) { return []; }
+    }
+    function writeIndex(arr) {
+      try { localStorage.setItem(BOARDS_INDEX_KEY, JSON.stringify(arr.slice(0, 40))); } catch (e) {}
+    }
+
+    // 기존 단일 보드(v1) 데이터 자동 마이그레이션
+    var activeLocalId = (params.get('b') || '').trim();
+    if (!activeLocalId) {
+      try { activeLocalId = localStorage.getItem(LAST_BOARD_KEY) || ''; } catch (e) {}
+    }
+    if (!activeLocalId) activeLocalId = 'default';
+
     var saved = {};
-    try { saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') || {}; } catch (e) {}
+    try {
+      var rawBoard = localStorage.getItem(BOARD_PREFIX + activeLocalId);
+      if (rawBoard) {
+        saved = JSON.parse(rawBoard) || {};
+      } else if (activeLocalId === 'default') {
+        saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') || {};
+      }
+    } catch (e) {}
 
     var state = {
-      title: saved.title || '오늘의 수업 메모보드',
+      localId: activeLocalId,
+      title: saved.title || (activeLocalId === 'default' ? '오늘의 수업 메모보드' : '새 수업 메모보드'),
       layout: saved.layout || 'wall', // 'wall' | 'columns' | 'map'
       groupCount: saved.groupCount || 4,
-      roomCode: saved.roomCode || String(Math.floor(1000 + Math.random() * 9000)),
+      roomCode: saved.roomCode || String(Math.floor(100000 + Math.random() * 900000)),
       apiUrl: params.get('api') || saved.apiUrl || '',
-      boardId: params.get('board') || saved.boardId || 'class-default',
+      boardId: params.get('board') || saved.boardId || ('board-' + activeLocalId),
       kakaoKey: localStorage.getItem(KAKAO_STORAGE_KEY) || '',
       memos: Array.isArray(saved.memos) ? saved.memos : [],
       search: ''
@@ -409,18 +438,33 @@
     var pollTimer = null;
 
     function persist() {
+      var payload = {
+        localId: state.localId,
+        title: state.title,
+        layout: state.layout,
+        groupCount: state.groupCount,
+        roomCode: state.roomCode,
+        apiUrl: state.apiUrl,
+        boardId: state.boardId,
+        memos: state.memos,
+        updatedAt: Date.now()
+      };
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify({
-          title: state.title,
-          layout: state.layout,
-          groupCount: state.groupCount,
+        localStorage.setItem(BOARD_PREFIX + state.localId, JSON.stringify(payload));
+        localStorage.setItem(LAST_BOARD_KEY, state.localId);
+        if (state.localId === 'default') localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+        var idx = readIndex().filter(function (x) { return x && x.id !== state.localId; });
+        idx.unshift({
+          id: state.localId,
+          title: state.title || '제목 없는 보드',
+          count: state.memos.length,
           roomCode: state.roomCode,
-          apiUrl: state.apiUrl,
-          boardId: state.boardId,
-          memos: state.memos
-        }));
+          updatedAt: payload.updatedAt
+        });
+        writeIndex(idx);
       } catch (e) {}
     }
+    persist();
 
     el('boardTitleInput').value = state.title;
     el('groupCountSelect').value = String(state.groupCount);
@@ -654,6 +698,150 @@
     document.querySelectorAll('.tp-modal').forEach(function (m) {
       m.addEventListener('click', function (e) { if (e.target === m) m.classList.remove('show'); });
     });
+
+    // 사용설명서 모달 & 카카오맵 API 매뉴얼 바로가기
+    if (el('openManualBtn')) el('openManualBtn').addEventListener('click', function () { openModal('manualModal'); });
+    if (el('openKakaoManualFromSettingsBtn')) {
+      el('openKakaoManualFromSettingsBtn').addEventListener('click', function () {
+        closeModal('settingsModal');
+        openModal('manualModal');
+      });
+    }
+    document.querySelectorAll('.tp-mnav-link').forEach(function (lnk) {
+      lnk.addEventListener('click', function () {
+        document.querySelectorAll('.tp-mnav-link').forEach(function (x) { x.classList.remove('active'); });
+        lnk.classList.add('active');
+      });
+    });
+
+    // 내 보드 보관함 (멀티 보드 전환 · 새 창 독립 열기 · JSON 백업/복구)
+    function estimateStorageKb() {
+      var bytes = 0;
+      try {
+        for (var i = 0; i < localStorage.length; i++) {
+          var k = localStorage.key(i);
+          if (k && k.indexOf('tong_padlet_') === 0) {
+            bytes += (localStorage.getItem(k) || '').length * 2;
+          }
+        }
+      } catch (e) {}
+      return Math.max(1, Math.round(bytes / 1024));
+    }
+
+    function renderBoardsList() {
+      var list = readIndex();
+      el('boardsStorageStat').textContent = '저장된 보드 ' + list.length + ' / 30개 · 사용량 약 ' + estimateStorageKb() + 'KB / 5,000KB';
+      var wrap = el('boardsListWrap');
+      if (!list.length) {
+        wrap.innerHTML = '<div style="padding:20px;text-align:center;color:#64748b;">저장된 보드가 없습니다.</div>';
+        return;
+      }
+      wrap.innerHTML = list.map(function (b) {
+        var isCur = b.id === state.localId;
+        var dt = b.updatedAt ? new Date(b.updatedAt).toLocaleString('ko-KR') : '';
+        return (
+          '<div class="tp-board-row ' + (isCur ? 'active' : '') + '">' +
+            '<div class="tp-board-info">' +
+              '<b>' + esc(b.title) + (isCur ? ' (현재 열림)' : '') + '</b>' +
+              '<small>메모 ' + (b.count || 0) + '건 · 방 코드 ' + esc(b.roomCode || '-') + ' · ' + esc(dt) + '</small>' +
+            '</div>' +
+            '<div class="tp-board-row-btns">' +
+              (!isCur ? '<button type="button" class="tp-btn tp-btn-xs tp-btn-primary" data-open-board="' + esc(b.id) + '">열기</button>' : '') +
+              '<button type="button" class="tp-btn tp-btn-xs" data-newwin-board="' + esc(b.id) + '" title="이 보드를 새 창으로 열기">새 창 ↗</button>' +
+              (list.length > 1 && !isCur ? '<button type="button" class="tp-btn tp-btn-xs tp-btn-danger-outline" data-del-board="' + esc(b.id) + '">삭제</button>' : '') +
+            '</div>' +
+          '</div>'
+        );
+      }).join('');
+
+      wrap.querySelectorAll('[data-open-board]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var id = btn.getAttribute('data-open-board');
+          location.href = location.origin + location.pathname + '?b=' + encodeURIComponent(id);
+        });
+      });
+      wrap.querySelectorAll('[data-newwin-board]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var id = btn.getAttribute('data-newwin-board');
+          window.open(location.origin + location.pathname + '?b=' + encodeURIComponent(id), '_blank', 'noopener,noreferrer');
+        });
+      });
+      wrap.querySelectorAll('[data-del-board]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var id = btn.getAttribute('data-del-board');
+          if (!confirm('이 보드를 로컬 보관함에서 삭제할까요?')) return;
+          try { localStorage.removeItem(BOARD_PREFIX + id); } catch (e) {}
+          writeIndex(readIndex().filter(function (x) { return x.id !== id; }));
+          renderBoardsList();
+          showToast('보드를 삭제했습니다.');
+        });
+      });
+    }
+
+    if (el('openBoardsBtn')) {
+      el('openBoardsBtn').addEventListener('click', function () {
+        persist();
+        renderBoardsList();
+        openModal('boardsModal');
+      });
+    }
+    if (el('createNewBoardBtn')) {
+      el('createNewBoardBtn').addEventListener('click', function () {
+        var newId = 'b_' + Date.now().toString(36);
+        location.href = location.origin + location.pathname + '?b=' + encodeURIComponent(newId);
+      });
+    }
+    if (el('openNewWinBoardBtn')) {
+      el('openNewWinBoardBtn').addEventListener('click', function () {
+        var newId = 'b_' + Date.now().toString(36);
+        window.open(location.origin + location.pathname + '?b=' + encodeURIComponent(newId), '_blank', 'noopener,noreferrer');
+        showToast('독립된 새 보드 창을 열었습니다.');
+      });
+    }
+    if (el('exportBoardJsonBtn')) {
+      el('exportBoardJsonBtn').addEventListener('click', function () {
+        var json = JSON.stringify({
+          app: 'tong-padlet',
+          exportedAt: new Date().toISOString(),
+          title: state.title,
+          layout: state.layout,
+          groupCount: state.groupCount,
+          memos: state.memos
+        }, null, 2);
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([json], { type: 'application/json;charset=utf-8;' }));
+        a.download = (state.title || 'tong-padlet') + '-백업.json';
+        a.click();
+        showToast('현재 보드를 JSON 백업 파일로 저장했습니다.');
+      });
+    }
+    if (el('importBoardJsonInput')) {
+      el('importBoardJsonInput').addEventListener('change', function () {
+        var f = this.files && this.files[0];
+        if (!f) return;
+        var fr = new FileReader();
+        fr.onload = function () {
+          try {
+            var parsed = JSON.parse(fr.result);
+            if (!parsed || !Array.isArray(parsed.memos)) throw new Error('invalid');
+            state.title = parsed.title || state.title;
+            state.layout = parsed.layout || state.layout;
+            state.groupCount = parsed.groupCount || state.groupCount;
+            state.memos = parsed.memos;
+            el('boardTitleInput').value = state.title;
+            el('groupCountSelect').value = String(state.groupCount);
+            persist();
+            renderBoard();
+            closeModal('boardsModal');
+            showToast('백업 파일에서 메모 ' + state.memos.length + '건을 복구했습니다.');
+          } catch (e) {
+            showToast('올바른 T-ong 패들렛 백업(.json) 파일이 아닙니다.');
+          }
+        };
+        fr.readAsText(f);
+        this.value = '';
+      });
+    }
 
     // 이벤트 바인딩
     el('boardTitleInput').addEventListener('input', function () { state.title = this.value; persist(); });

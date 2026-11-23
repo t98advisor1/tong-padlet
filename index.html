@@ -27,6 +27,8 @@
       </div>
 
       <div class="tp-actions">
+        <button type="button" class="tp-btn tp-btn-help" id="openManualBtn">사용설명서</button>
+        <button type="button" class="tp-btn tp-btn-ghost" id="openBoardsBtn" title="저장된 내 보드 목록 보기 · 새 창으로 보드 열기">내 보드함</button>
         <button type="button" class="tp-btn tp-btn-qr" id="openQrBtn">QR 학생 참여</button>
         <button type="button" class="tp-btn tp-btn-pdf" id="exportPdfBtn" title="현재 보드 결과를 A4 PDF 보고서로 출력/저장">PDF 출력</button>
         <button type="button" class="tp-btn tp-btn-ghost" id="openSettingsBtn">연동 · 설정</button>
@@ -245,8 +247,122 @@
         </div>
       </div>
       <div class="tp-modal-foot">
+        <button type="button" class="tp-btn tp-btn-ghost" id="openKakaoManualFromSettingsBtn">카카오맵 API 발급 매뉴얼</button>
         <button type="button" class="tp-btn tp-btn-ghost" data-close="settingsModal">닫기</button>
         <button type="button" class="tp-btn tp-btn-primary" id="saveSettingsBtn">설정 저장</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== 모달: 내 보드 보관함 (멀티 보드 전환 · 새 창 열기 · JSON 백업/복구) ===================== -->
+  <div class="tp-modal" id="boardsModal">
+    <div class="tp-modal-card tp-modal-boards">
+      <div class="tp-modal-head">
+        <div>
+          <span class="tp-kicker-sm">현재 브라우저 프로필 로컬 저장소 자동 관리</span>
+          <h3>내 메모보드 보관함 · 새 창 열기</h3>
+        </div>
+        <button type="button" class="tp-close" data-close="boardsModal">&times;</button>
+      </div>
+      <div class="tp-modal-body">
+        <div class="tp-boards-top">
+          <span id="boardsStorageStat" class="tp-storage-pill">저장된 보드 1 / 30개</span>
+          <div class="tp-boards-top-btns">
+            <button type="button" class="tp-btn tp-btn-primary" id="createNewBoardBtn">+ 새 보드 만들기</button>
+            <button type="button" class="tp-btn tp-btn-qr" id="openNewWinBoardBtn">새 창으로 새 보드 열기 ↗</button>
+          </div>
+        </div>
+        <div id="boardsListWrap" class="tp-boards-list"></div>
+        <div class="tp-boards-backup-bar">
+          <span>다른 PC로 옮기거나 영구 보관하려면 파일로 백업하세요:</span>
+          <div class="tp-boards-top-btns">
+            <button type="button" class="tp-btn tp-btn-xs" id="exportBoardJsonBtn">현재 보드 백업(.json)</button>
+            <label class="tp-btn tp-btn-xs" style="cursor:pointer;">
+              백업 불러오기
+              <input type="file" id="importBoardJsonInput" accept=".json,application/json" hidden>
+            </label>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== 모달: 전체화면 1단 사용설명서 (카카오맵 API · 복구 · 새 창 · 저장 원리) ===================== -->
+  <div class="tp-modal tp-modal-fs" id="manualModal">
+    <div class="tp-modal-card tp-modal-fullscreen">
+      <div class="tp-modal-head tp-manual-topbar">
+        <div>
+          <span class="tp-manual-kicker">T-ong 패들렛(메모보드) 전체화면 상세 매뉴얼</span>
+          <h3>카카오맵 API 연동 · 닫은 보드 복구 · 새 창 사용법 · 로컬 저장 원리</h3>
+        </div>
+        <button type="button" class="tp-btn tp-btn-primary" data-close="manualModal">설명서 닫기 ✕</button>
+      </div>
+
+      <nav class="tp-manual-nav" aria-label="매뉴얼 목차">
+        <a href="#tpSec1" class="tp-mnav-link active"><span class="tp-mnav-step">STEP 1</span>카카오맵 API 연동 방법</a>
+        <a href="#tpSec2" class="tp-mnav-link"><span class="tp-mnav-step">STEP 2</span>로컬 저장 &amp; 닫은 보드 복구</a>
+        <a href="#tpSec3" class="tp-mnav-link"><span class="tp-mnav-step">STEP 3</span>최대 개수 &amp; 새 창 사용법</a>
+        <a href="#tpSec4" class="tp-mnav-link"><span class="tp-mnav-step">STEP 4</span>PDF 출력 · 구글 시트 연동</a>
+      </nav>
+
+      <div class="tp-modal-body tp-manual-body-fs">
+        <section class="tp-manual-sec-fs" id="tpSec1">
+          <div class="tp-msec-badge">STEP 1 · 카카오맵 API 키 발급 및 등록 (지도 보드용)</div>
+          <h4>카카오맵 JavaScript API 키를 발급받아 메모보드에 연결하는 5단계</h4>
+          <p class="tp-manual-lead">카카오맵 키를 등록하지 않아도 <b>OpenStreetMap 무료 지도</b>로 바로 수업할 수 있습니다. 한국 주소·학교·지명 검색이 더 정확한 <b>카카오맵</b>을 쓰시려면 아래 5단계를 1회만 진행하세요.</p>
+          <ol class="tp-big-list">
+            <li><b>카카오 개발자 사이트 접속</b>: <a href="https://developers.kakao.com" target="_blank" rel="noopener noreferrer" style="color:#2563eb;font-weight:800;">developers.kakao.com ↗</a>에 접속해 본인 카카오 계정으로 로그인합니다.</li>
+            <li><b>애플리케이션 만들기</b>: 상단 <b>[내 애플리케이션] → [애플리케이션 추가하기]</b>를 눌러 앱 이름(예: <code>T-ong 메모보드</code>)과 사업자명(예: <code>개인</code> 또는 <code>학교명</code>)을 입력해 생성합니다.</li>
+            <li><b>JavaScript 키 복사</b>: 생성된 앱의 <b>[앱 설정 → 앱 키]</b> 화면에서 반드시 <b>JavaScript 키</b>를 복사합니다. (REST API 키나 네이티브 앱 키가 아닙니다.)</li>
+            <li><b>Web 도메인 등록 &amp; 카카오맵 활성화 (필수)</b>:
+              <br>· <b>[앱 설정 → 플랫폼 → Web 플랫폼 등록]</b>에 사용 중인 메모보드 주소를 모두 등록합니다.
+              <br>  예: <code>https://memotong.vercel.app</code> 및 <code>https://t98advisor1.github.io</code>
+              <br>· 왼쪽 메뉴 <b>[제품 설정 → 카카오맵]</b>에서 <b>활성화 설정을 ON</b>으로 켭니다.
+            </li>
+            <li><b>메모보드에 붙여넣기</b>: 메모보드 상단 <b>[연동 · 설정]</b> 버튼을 누르고 <b>카카오맵 JavaScript 키</b> 칸에 붙여넣은 뒤 <b>[설정 저장]</b>을 누르면 즉시 카카오맵으로 전환됩니다. (키는 이 브라우저에만 안전하게 저장됩니다.)</li>
+          </ol>
+        </section>
+
+        <section class="tp-manual-sec-fs" id="tpSec2">
+          <div class="tp-msec-badge">STEP 2 · 브라우저 프로필별 로컬 저장 &amp; 닫은 보드 복구</div>
+          <h4>실수로 창을 닫았을 때 다시 들어가는 방법과 데이터 저장 원리</h4>
+          <ul class="tp-big-list">
+            <li><b>브라우저 프로필별 로컬 저장(<code>localStorage</code>) 방식입니다</b>: 현재 사용 중인 크롬/엣지 프로필(예: '학교 교사용 프로필')에 메모·지도 핀·방 코드가 <b>실시간으로 자동 저장</b>됩니다.</li>
+            <li><b>실수로 창을 닫았을 때 복구 방법</b>:
+              <br>· 같은 PC·같은 브라우저 프로필에서 메모보드 주소(<code>memotong.vercel.app</code>)로 다시 접속하면 <b>방금 쓰던 보드가 그대로 자동 복구</b>됩니다.
+              <br>· 여러 보드를 만들어 두었다면 상단 <b>[내 보드함]</b> 버튼을 눌러 이전에 쓰던 반별 보드를 클릭해 즉시 다시 열 수 있습니다.
+            </li>
+            <li><b>데이터가 보이지 않을 때 확인할 2가지</b>:
+              <br>· <b>시크릿 창(게스트 모드)</b>이나 <b>다른 크롬 프로필</b>로 접속하면 기존 로컬 저장소가 보이지 않습니다. 원래 쓰던 프로필로 열어주세요.
+              <br>· 집 PC에서 준비한 보드를 교실 PC로 가져가려면 <b>[내 보드함 → 현재 보드 백업(.json)]</b>으로 저장한 뒤 교실 PC에서 <b>[백업 불러오기]</b>를 누르거나, <b>[연동 · 설정]</b>에 구글 시트 웹앱 URL을 연결해 두세요.
+            </li>
+          </ul>
+        </section>
+
+        <section class="tp-manual-sec-fs" id="tpSec3">
+          <div class="tp-msec-badge">STEP 3 · 최대 활성화 개수 &amp; 새 창으로 여러 보드 쓰기</div>
+          <h4>메모보드는 최대 몇 개까지 활성화되며, 새 창은 어떻게 띄우나요?</h4>
+          <ul class="tp-big-list">
+            <li><b>브라우저 1개 프로필당 보관 가능 보드 수</b>: <b>[내 보드함]</b>에 권장 <b>최대 30개 보드</b>(브라우저 로컬 저장소 5MB 한도 내 메모 총 수천 건)까지 반별·차시별로 보관하고 언제든 전환할 수 있습니다.</li>
+            <li><b>창을 여러 개 띄워놓고 잊어버린 경우</b>:
+              <br>· 사용하지 않고 방치된 탭은 브라우저가 자동으로 절전 처리하므로 PC 성능에 큰 부담을 주지 않으며, 닫았다가 다시 열어도 같은 방 코드로 자동 재활성화됩니다.
+              <br>· 1개 보드(방)당 동시 접속 학생은 <b>무설정 P2P 기준 1~60명</b>이 가장 쾌적하며, 60명 초과 대규모 수업이나 영구 보관은 구글 시트 연동을 권장합니다.
+            </li>
+            <li><b>새 창으로 독립 보드 띄우는 방법</b>:
+              <br>· 상단 <b>[내 보드함] → [새 창으로 새 보드 열기 ↗]</b> 버튼을 누르면 고유 주소(<code>?b=board_...</code>)와 별도 방 코드가 부여된 완전히 독립된 새 창이 열립니다.
+              <br>· 1교시(2-1반) 창과 2교시(2-2반) 창을 각각 띄워두거나 북마크해 두면 서로 메모가 섞이지 않고 바로 해당 반 보드로 재접속할 수 있습니다.
+            </li>
+          </ul>
+        </section>
+
+        <section class="tp-manual-sec-fs" id="tpSec4">
+          <div class="tp-msec-badge">STEP 4 · PDF 출력 &amp; 구글 시트 클라우드 연동</div>
+          <h4>수업 결과 A4 PDF 보고서 출력 및 구글 시트 영구 동기화</h4>
+          <ul class="tp-big-list">
+            <li><b>A4 PDF 출력</b>: 상단 빨간색 <b>[PDF 출력]</b> 버튼을 누르면 현재 보드의 모든 메모·작성자·좋아요·지도 위치가 한글 깨짐 없는 A4 2단 카드 보고서로 출력/PDF 저장됩니다.</li>
+            <li><b>구글 시트 연동 (선택)</b>: T-ong 교무수첩에서 배포한 Google Apps Script 웹앱 URL(<code>.../exec</code>)을 <b>[연동 · 설정]</b>에 입력하면, 학생 메모가 선생님 구글 시트에 영구 기록되며 8~14초 분산 폴링으로 다수 동시 접속을 안정적으로 처리합니다.</li>
+          </ul>
+        </section>
       </div>
     </div>
   </div>
