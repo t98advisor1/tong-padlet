@@ -753,7 +753,7 @@
     if (state.apiUrl) { syncFromSheet(true); scheduleNextPoll(); }
 
     // ==================== 구글 로그인 & 직접 구글 시트 저장/불러오기/새 시트 ====================
-    var GOOGLE_CLIENT_ID = '777531321307-609ro9rson4sqjqakvjjogib885u26n3.apps.googleusercontent.com';
+    var GOOGLE_CLIENT_ID = '700015728284-ltijch3i38nttuvhejqj0hhnag8vonj0.apps.googleusercontent.com';
     var googleToken = '';
     var googleUser = null;
     try { googleUser = JSON.parse(localStorage.getItem('tong_padlet_guser_v1') || 'null'); } catch (e) {}
@@ -789,7 +789,7 @@
       if (!tokenClient) {
         tokenClient = window.google.accounts.oauth2.initTokenClient({
           client_id: GOOGLE_CLIENT_ID,
-          scope: 'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email',
+          scope: 'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email',
           callback: async function (resp) {
             if (!resp || resp.error || !resp.access_token) {
               showToast('구글 로그인이 취소되었거나 도메인 승인 설정이 필요합니다.');
