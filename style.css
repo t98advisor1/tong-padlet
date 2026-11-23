@@ -311,6 +311,42 @@ html, body {
   white-space: pre-wrap;
   word-break: break-word;
 }
+.tp-auto-link {
+  color: #1d4ed8;
+  font-weight: 800;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  word-break: break-all;
+}
+.tp-auto-link:hover { color: #1e40af; background: rgba(37, 99, 235, 0.1); border-radius: 4px; }
+.tp-link-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  font-size: 0.78rem;
+}
+.tp-link-preview-lbl { font-weight: 800; color: #1e40af; }
+.tp-link-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #2563eb;
+  color: #ffffff;
+  font-weight: 800;
+  text-decoration: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tp-link-pill:hover { background: #1d4ed8; }
 .tp-card-loc {
   font-size: 0.74rem;
   font-weight: 700;

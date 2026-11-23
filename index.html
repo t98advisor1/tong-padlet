@@ -145,8 +145,9 @@
         </div>
 
         <div class="tp-field">
-          <label for="stuMemoInput">메모 내용</label>
-          <textarea id="stuMemoInput" class="tp-input tp-textarea" rows="4" placeholder="생각, 질문, 조사한 내용을 자유롭게 적어 올리세요."></textarea>
+          <label for="stuMemoInput">메모 내용 (텍스트 답변 · 웹 링크 공유 전용)</label>
+          <textarea id="stuMemoInput" class="tp-input tp-textarea" rows="4" placeholder="생각, 답변, 웹 링크(https://... 입력 후 스페이스바)를 적어 올리세요. (사진·파일 업로드는 지원하지 않습니다)"></textarea>
+          <div id="stuLinkPreview" class="tp-link-preview" style="display:none;"></div>
         </div>
 
         <button type="button" class="tp-btn tp-btn-primary tp-btn-full" id="stuSubmitBtn">보드에 올리기</button>
@@ -194,8 +195,9 @@
           </div>
         </div>
         <div class="tp-field">
-          <label for="compText">메모 내용</label>
-          <textarea id="compText" class="tp-input tp-textarea" rows="4" placeholder="수업 질문이나 안내 메모를 입력하세요."></textarea>
+          <label for="compText">메모 내용 (텍스트 · 링크 자동 하이퍼링크 지원)</label>
+          <textarea id="compText" class="tp-input tp-textarea" rows="4" placeholder="수업 질문, 안내 문구 또는 링크(https://... 입력 후 스페이스바)를 입력하세요. (이미지·파일 업로드 미지원)"></textarea>
+          <div id="compLinkPreview" class="tp-link-preview" style="display:none;"></div>
         </div>
       </div>
       <div class="tp-modal-foot">
@@ -397,11 +399,13 @@
         </section>
 
         <section class="tp-manual-sec-fs" id="tpSec4">
-          <div class="tp-msec-badge">STEP 4 · PDF 출력 &amp; 구글 시트 클라우드 연동</div>
-          <h4>수업 결과 A4 PDF 보고서 출력 및 구글 시트 영구 동기화</h4>
+          <div class="tp-msec-badge">STEP 4 · 활용 범위(텍스트·링크 전용) · PDF 출력 · 구글 시트 연동</div>
+          <h4>텍스트·링크 중심 활용 안내 및 PDF 출력 · 구글 시트 동기화</h4>
           <ul class="tp-big-list">
+            <li><b>사진·파일 업로드 미지원 (패들렛 권장)</b>: 이 보드는 빠르고 가벼운 수업 진행과 원활한 구글 시트 동기화를 위해 <b>이미지·파일 업로드를 지원하지 않습니다</b>. 사진·동영상·파일 제출이 필요한 활동은 <b>패들렛(Padlet)</b>을 이용해 주시고, 여기는 <b>간단한 학생 아이디어, 짧은 답변, 참고 링크(URL) 수집</b>에 활용해 주세요.</li>
+            <li><b>웹 링크 자동 하이퍼링크 활성화</b>: 메모에 <code>https://...</code> 또는 <code>www....</code> 주소를 입력하고 <b>스페이스바(한 칸 띄우기)</b>나 엔터를 누르면 작성창 아래에 클릭 가능한 링크가 즉시 활성화되며, 보드에 올라간 뒤에도 클릭 한 번으로 바로 새 탭에서 접속할 수 있습니다.</li>
             <li><b>A4 PDF 출력</b>: 상단 빨간색 <b>[PDF 출력]</b> 버튼을 누르면 현재 보드의 모든 메모·작성자·좋아요·지도 위치가 한글 깨짐 없는 A4 2단 카드 보고서로 출력/PDF 저장됩니다.</li>
-            <li><b>구글 시트 연동 (선택)</b>: T-ong 교무수첩에서 배포한 Google Apps Script 웹앱 URL(<code>.../exec</code>)을 <b>[연동 · 설정]</b>에 입력하면, 학생 메모가 선생님 구글 시트에 영구 기록되며 8~14초 분산 폴링으로 다수 동시 접속을 안정적으로 처리합니다.</li>
+            <li><b>구글 시트 연동 (선택)</b>: 상단 <b>[G 구글 로그인]</b> 후 <b>[시트 저장 / 불러오기]</b>를 쓰거나, T-ong 교무수첩의 Google Apps Script 웹앱 URL(<code>.../exec</code>)을 <b>[연동 · 설정]</b>에 입력해 영구 동기화할 수 있습니다.</li>
           </ul>
         </section>
       </div>

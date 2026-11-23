@@ -12,6 +12,65 @@
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
+  var URL_RE = /(https?:\/\/[^\s<>"']+|www\.[^\s<>"']+)/gi;
+  function normalizeHref(raw) {
+    var trimmed = String(raw || '').replace(/[),.;:!?]+$/, '');
+    return /^https?:\/\//i.test(trimmed) ? trimmed : ('https://' + trimmed);
+  }
+  function linkifyHtml(text) {
+    var safe = esc(text);
+    return safe.replace(URL_RE, function (match) {
+      var clean = match.replace(/[),.;:!?]+$/, '');
+      var trail = match.slice(clean.length);
+      var href = normalizeHref(clean);
+      return '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer" class="tp-auto-link">' + clean + ' ↗</a>' + trail;
+    });
+  }
+  function extractUrls(text) {
+    var found = [];
+    var m = String(text || '').match(URL_RE) || [];
+    m.forEach(function (raw) {
+      var clean = raw.replace(/[),.;:!?]+$/, '');
+      if (clean && found.indexOf(clean) < 0) found.push(clean);
+    });
+    return found;
+  }
+  function bindTextOnlyAndLiveLinks(textareaEl, previewEl, notifyFn) {
+    if (!textareaEl) return;
+    function updatePreview() {
+      if (!previewEl) return;
+      var urls = extractUrls(textareaEl.value);
+      if (!urls.length) { previewEl.style.display = 'none'; previewEl.innerHTML = ''; return; }
+      previewEl.style.display = 'flex';
+      previewEl.innerHTML = '<span class="tp-link-preview-lbl">활성화된 링크:</span>' + urls.map(function (u) {
+        var href = normalizeHref(u);
+        var label = u.length > 36 ? (u.slice(0, 36) + '…') : u;
+        return '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer" class="tp-link-pill">' + esc(label) + ' ↗</a>';
+      }).join('');
+    }
+    textareaEl.addEventListener('input', updatePreview);
+    textareaEl.addEventListener('keyup', function (e) {
+      if (e.key === ' ' || e.key === 'Enter') updatePreview();
+    });
+    // 이미지/파일 붙여넣기 및 드래그앤드롭 차단 (텍스트·링크 전용)
+    textareaEl.addEventListener('paste', function (e) {
+      var items = (e.clipboardData && e.clipboardData.items) || [];
+      for (var i = 0; i < items.length; i++) {
+        if (items[i].kind === 'file' || (items[i].type && items[i].type.indexOf('image/') === 0)) {
+          e.preventDefault();
+          notifyFn('이미지·파일 업로드는 지원하지 않습니다. 사진·파일은 패들렛을 이용해 주세요.');
+          return;
+        }
+      }
+      setTimeout(updatePreview, 30);
+    });
+    textareaEl.addEventListener('drop', function (e) {
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        e.preventDefault();
+        notifyFn('이미지·파일 업로드는 지원하지 않습니다. 텍스트 답변이나 웹 링크만 입력해 주세요.');
+      }
+    });
+  }
   function parseMapTag(text) {
     var raw = String(text || '');
     var m = raw.match(MAP_TAG_RE);
@@ -319,9 +378,11 @@
       card.innerHTML =
         '<div class="tp-card-head"><span class="tp-card-author">' + esc(item.author) + '</span>' +
         (item.group ? '<span class="tp-card-group">' + esc(item.group) + '</span>' : '') + '</div>' +
-        '<div class="tp-card-body">' + esc(parseMapTag(item.text).cleanText) + '</div>';
+        '<div class="tp-card-body">' + linkifyHtml(parseMapTag(item.text).cleanText) + '</div>';
       box.insertBefore(card, box.firstChild);
     }
+
+    bindTextOnlyAndLiveLinks(el('stuMemoInput'), el('stuLinkPreview'), function (m) { showStuFeedback(m, false); });
 
     el('stuSubmitBtn').addEventListener('click', async function () {
       var text = (el('stuMemoInput').value || '').trim();
@@ -503,7 +564,7 @@
             '<span class="tp-card-author">' + esc(cleanAuthor(m)) + '</span>' +
             (grp && grp !== '공통' ? '<span class="tp-card-group">' + esc(grp) + '</span>' : '') +
           '</div>' +
-          '<div class="tp-card-body">' + esc(parsed.cleanText) + '</div>' +
+          '<div class="tp-card-body">' + linkifyHtml(parsed.cleanText) + '</div>' +
           (parsed.place ? '<div class="tp-card-loc">위치: ' + esc(parsed.place) + '</div>' : '') +
           '<div class="tp-card-foot">' +
             '<span>' + esc(timeStr) + '</span>' +
@@ -1069,6 +1130,8 @@
       openModal('composeModal');
       setTimeout(function () { el('compText').focus(); }, 60);
     }
+
+    bindTextOnlyAndLiveLinks(el('compText'), el('compLinkPreview'), showToast);
 
     el('openComposeBtn').addEventListener('click', function () { openCompose(state.layout === 'map' && Boolean(pendingLoc)); });
     el('mapAddNoteBtn').addEventListener('click', function () {
