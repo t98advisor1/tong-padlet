@@ -1,0 +1,686 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>메모통 관리자 전용 | Cloudflare R2 올인원 파일 공유 보드</title>
+  <style>
+    :root { --bg:#0f172a; --surface:#ffffff; --ink:#0f172a; --muted:#64748b; --primary:#2563eb; --accent:#f59e0b; --danger:#dc2626; --border:#e2e8f0; }
+    * { box-sizing:border-box; }
+    html, body { margin:0; padding:0; font-family:'Pretendard','Noto Sans KR',-apple-system,sans-serif; background:#f1f5f9; color:var(--ink); min-height:100dvh; }
+
+    /* 비밀번호 잠금 게이트 */
+    .gate-wrap {
+      min-height:100dvh; display:flex; align-items:center; justify-content:center; padding:20px;
+      background:linear-gradient(135deg,#0f172a 0%,#1e3a8a 100%);
+    }
+    .gate-card {
+      width:min(430px, 95vw); background:#fff; border-radius:20px; padding:30px 26px;
+      text-align:center; box-shadow:0 24px 60px rgba(0,0,0,0.4);
+    }
+    .gate-badge {
+      display:inline-block; background:#fef3c7; color:#92400e; border:1px solid #fcd34d;
+      font-size:0.78rem; font-weight:900; padding:4px 12px; border-radius:999px; margin-bottom:10px;
+    }
+    .gate-card h1 { margin:0 0 8px; font-size:1.38rem; color:#0f172a; }
+    .gate-card p { margin:0 0 18px; font-size:0.88rem; color:#475569; line-height:1.55; }
+    .gate-input {
+      width:100%; text-align:center; font-size:1.45rem; font-weight:900; letter-spacing:0.3em;
+      padding:12px 14px; border:2px solid #cbd5e1; border-radius:12px; margin-bottom:10px;
+    }
+    .gate-input:focus { outline:none; border-color:var(--primary); }
+    .gate-err { color:var(--danger); font-size:0.84rem; font-weight:800; margin-bottom:10px; display:none; }
+    .gate-btn {
+      width:100%; padding:12px; border:0; border-radius:12px; background:var(--primary); color:#fff;
+      font-family:inherit; font-size:0.98rem; font-weight:900; cursor:pointer;
+    }
+    .gate-btn:hover { background:#1d4ed8; }
+    .gate-sub { margin-top:14px; font-size:0.76rem; color:#64748b; }
+    .gate-sub a { color:#2563eb; font-weight:800; text-decoration:none; }
+
+    /* 관리자 메인 UI */
+    .adm-app { display:none; flex-direction:column; min-height:100dvh; }
+    .adm-header {
+      display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;
+      padding:10px 18px; background:#0f172a; color:#fff;
+    }
+    .adm-brand { display:flex; align-items:center; gap:10px; }
+    .adm-logo {
+      width:36px; height:36px; border-radius:10px; background:linear-gradient(135deg,#f59e0b,#ef4444);
+      color:#fff; font-weight:900; display:inline-flex; align-items:center; justify-content:center;
+    }
+    .adm-title-inp {
+      background:transparent; border:1px solid transparent; border-radius:6px; color:#fff;
+      font-size:1rem; font-weight:900; padding:2px 6px; font-family:inherit; min-width:220px;
+    }
+    .adm-title-inp:focus { outline:none; border-color:#60a5fa; background:rgba(255,255,255,0.08); }
+    .adm-status { font-size:0.74rem; color:#fde047; padding-left:6px; display:block; }
+    .adm-status.is-r2 { color:#4ade80; }
+    .adm-actions { display:flex; gap:7px; flex-wrap:wrap; align-items:center; }
+
+    .btn {
+      display:inline-flex; align-items:center; justify-content:center; gap:5px;
+      border:1px solid transparent; border-radius:9px; padding:7px 12px;
+      font-family:inherit; font-size:0.82rem; font-weight:800; cursor:pointer; text-decoration:none;
+    }
+    .btn-primary { background:#2563eb; color:#fff; }
+    .btn-primary:hover { background:#1d4ed8; }
+    .btn-r2 { background:linear-gradient(135deg,#ea580c,#f59e0b); color:#fff; }
+    .btn-pdf { background:#dc2626; color:#fff; }
+    .btn-ghost { background:rgba(255,255,255,0.12); color:#fff; border-color:rgba(255,255,255,0.2); }
+    .btn-xs { padding:5px 9px; font-size:0.76rem; background:#fff; color:#334155; border-color:#cbd5e1; }
+    .btn-danger { color:#dc2626; border-color:#fecaca; background:#fff; }
+
+    /* 작성 + 올인원 파일 드롭존 */
+    .adm-main { flex:1; max-width:1280px; width:100%; margin:0 auto; padding:18px; display:flex; flex-direction:column; gap:16px; }
+    .r2-banner {
+      background:#fffbeb; border:1.5px solid #f59e0b; border-radius:14px; padding:13px 16px;
+      display:none; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;
+      font-size:0.86rem; color:#78350f;
+    }
+    .r2-banner.show { display:flex; }
+
+    .composer-card {
+      background:#fff; border:1px solid var(--border); border-radius:16px; padding:16px 18px;
+      box-shadow:0 6px 20px rgba(15,23,42,0.05); display:flex; flex-direction:column; gap:11px;
+    }
+    .comp-row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+    .inp {
+      border:1px solid #cbd5e1; border-radius:9px; padding:8px 11px; font-family:inherit; font-size:0.88rem; color:#0f172a;
+    }
+    .inp:focus { outline:none; border-color:#2563eb; }
+    .dropzone {
+      border:2px dashed #60a5fa; border-radius:12px; background:#eff6ff; color:#1e3a8a;
+      padding:16px; text-align:center; cursor:pointer; transition:0.15s;
+    }
+    .dropzone.over, .dropzone:hover { background:#dbeafe; border-color:#2563eb; }
+    .dropzone strong { display:block; font-size:0.94rem; margin-bottom:3px; }
+    .dropzone span { font-size:0.78rem; color:#475569; }
+    .queued-files { display:flex; flex-wrap:wrap; gap:7px; }
+    .q-chip {
+      display:inline-flex; align-items:center; gap:6px; background:#f1f5f9; border:1px solid #cbd5e1;
+      border-radius:999px; padding:4px 10px; font-size:0.78rem; font-weight:700;
+    }
+    .q-chip button { border:0; background:transparent; color:#dc2626; font-weight:900; cursor:pointer; }
+
+    /* 메모 + 파일 카드 그리드 */
+    .cards-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(300px, 1fr)); gap:14px; align-items:start; }
+    .memo-card {
+      background:#fff; border:1px solid var(--border); border-radius:14px; padding:15px;
+      box-shadow:0 4px 14px rgba(15,23,42,0.06); display:flex; flex-direction:column; gap:10px;
+    }
+    .mc-head { display:flex; justify-content:space-between; align-items:center; font-size:0.82rem; font-weight:800; color:#334155; }
+    .mc-body { font-size:0.92rem; line-height:1.58; white-space:pre-wrap; word-break:break-word; }
+    .mc-body a { color:#1d4ed8; font-weight:800; text-decoration:underline; }
+    .mc-files { display:flex; flex-direction:column; gap:8px; }
+    .mc-img {
+      width:100%; max-height:240px; object-fit:cover; border-radius:10px; border:1px solid #e2e8f0; cursor:pointer;
+    }
+    .mc-file-link {
+      display:flex; align-items:center; justify-content:space-between; gap:8px;
+      padding:8px 11px; border-radius:9px; background:#f8fafc; border:1px solid #cbd5e1;
+      text-decoration:none; color:#0f172a; font-size:0.8rem; font-weight:800;
+    }
+    .mc-file-link:hover { background:#eff6ff; border-color:#3b82f6; color:#1d4ed8; }
+    .mc-file-meta { font-size:0.72rem; color:#64748b; font-weight:700; white-space:nowrap; }
+    .mc-foot { display:flex; justify-content:space-between; align-items:center; font-size:0.74rem; color:#64748b; padding-top:6px; border-top:1px dashed #e2e8f0; }
+
+    /* 모달 */
+    .modal { display:none; position:fixed; inset:0; z-index:2000; background:rgba(15,23,42,0.65); align-items:center; justify-content:center; padding:16px; }
+    .modal.show { display:flex; }
+    .modal-card { width:min(820px, 96vw); max-height:90dvh; background:#fff; border-radius:16px; overflow:hidden; display:flex; flex-direction:column; }
+    .modal-head { display:flex; justify-content:space-between; align-items:center; padding:14px 20px; background:#0f172a; color:#fff; }
+    .modal-head h3 { margin:0; font-size:1.05rem; }
+    .modal-body { padding:20px 24px; overflow-y:auto; font-size:0.94rem; line-height:1.75; color:#1e293b; }
+    .modal-body code { background:#eff6ff; color:#1d4ed8; padding:2px 6px; border-radius:5px; font-weight:800; }
+    .env-table { width:100%; border-collapse:collapse; margin:12px 0; font-size:0.86rem; }
+    .env-table th, .env-table td { border:1px solid #cbd5e1; padding:8px 10px; text-align:left; }
+    .env-table th { background:#f1f5f9; }
+
+    .toast {
+      position:fixed; bottom:22px; left:50%; transform:translateX(-50%) translateY(20px);
+      background:#0f172a; color:#fff; padding:10px 18px; border-radius:999px; font-size:0.84rem; font-weight:700;
+      opacity:0; pointer-events:none; z-index:3000; transition:0.2s;
+    }
+    .toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
+    @media print { .no-print, .composer-card, .r2-banner { display:none !important; } .cards-grid { grid-template-columns:1fr 1fr; } }
+  </style>
+</head>
+<body>
+  <!-- ===================== 비밀번호 잠금 화면 ===================== -->
+  <div id="gateWrap" class="gate-wrap">
+    <div class="gate-card">
+      <span class="gate-badge">초대된 10인 관리자 전용</span>
+      <h1>메모통 관리자 파일 보드</h1>
+      <p>이미지·PDF·PPTX·한글·문서 등 모든 파일 업로드를 지원하는<br>Cloudflare R2 초고속 전용 공간입니다.</p>
+      <input type="password" id="pinInput" class="gate-input" placeholder="••••" autocomplete="off">
+      <div id="gateErr" class="gate-err">비밀번호가 일치하지 않습니다.</div>
+      <button type="button" id="unlockBtn" class="gate-btn">관리자 보드 입장</button>
+      <div class="gate-sub">일반 학생/수업용 메모보드는 <a href="./index.html">여기로 이동 ↗</a></div>
+    </div>
+  </div>
+
+  <!-- ===================== 관리자 전용 파일 보드 ===================== -->
+  <div id="admApp" class="adm-app">
+    <header class="adm-header no-print">
+      <div class="adm-brand">
+        <span class="adm-logo">R2</span>
+        <div>
+          <input type="text" id="boardTitleInp" class="adm-title-inp" value="메모통 관리자 전용 파일 보드">
+          <span id="r2StatusText" class="adm-status">Cloudflare R2 연결 확인 중...</span>
+        </div>
+      </div>
+      <div class="adm-actions">
+        <button type="button" class="btn btn-r2" id="openR2GuideBtn">Cloudflare R2 설정 안내</button>
+        <button type="button" class="btn btn-primary" id="syncRefreshBtn">클라우드 새로고침</button>
+        <button type="button" class="btn btn-pdf" id="printPdfBtn">PDF 출력</button>
+        <a href="./index.html" class="btn btn-ghost">일반 메모보드 ↗</a>
+        <button type="button" class="btn btn-ghost" id="logoutBtn">잠그기</button>
+      </div>
+    </header>
+
+    <main class="adm-main">
+      <div id="r2Banner" class="r2-banner">
+        <div>
+          <b>Cloudflare R2 환경변수가 아직 Vercel에 등록되지 않았습니다.</b><br>
+          <span id="r2MissingMsg">Vercel 프로젝트(memotong)에 R2 키 4개를 등록하면 초대된 10명이 초고속으로 모든 파일을 공유할 수 있습니다.</span>
+        </div>
+        <button type="button" class="btn btn-r2" id="bannerGuideBtn">설정 방법 보기 (3분 완료)</button>
+      </div>
+
+      <!-- 작성 + 모든 파일 업로드 영역 -->
+      <section class="composer-card no-print">
+        <div class="comp-row">
+          <input type="text" id="authorInp" class="inp" placeholder="작성자 이름 (예: 관리자)" value="관리자" style="width:180px;">
+          <input type="color" id="colorInp" value="#ffffff" title="카드 배경색" style="width:40px;height:36px;border:1px solid #cbd5e1;border-radius:8px;cursor:pointer;">
+          <span style="font-size:0.8rem;color:#475569;font-weight:700;">이미지 · PDF · PPTX · HWPX · 엑셀 · ZIP 등 모든 파일 업로드 가능</span>
+        </div>
+        <textarea id="memoTextInp" class="inp" rows="3" placeholder="내용 또는 공유 링크(https://...)를 입력하고 스페이스바를 누르면 링크가 바로 활성화됩니다. 스크린샷(Ctrl+V) 붙여넣기 및 아래 파일 첨부도 가능합니다."></textarea>
+        <div id="composerLinksBar" style="display:none;flex-wrap:wrap;gap:6px;align-items:center;"></div>
+        <label class="dropzone" id="fileDropzone">
+          <strong>여기를 클릭하거나 업로드할 파일을 끌어다 놓으세요 (다중 첨부 · Ctrl+V 이미지 붙여넣기 가능)</strong>
+          <span>사진(PNG/JPG/WebP) · PDF · PPTX · HWP/HWPX · XLSX · ZIP 등 모든 형식 지원 · Cloudflare R2 고속 저장</span>
+          <input type="file" id="filePicker" multiple hidden>
+        </label>
+        <div id="queuedFiles" class="queued-files"></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;align-items:center;">
+          <span id="uploadProgressText" style="font-size:0.82rem;font-weight:800;color:#2563eb;"></span>
+          <button type="button" class="btn btn-primary" id="postBtn" style="padding:9px 20px;font-size:0.9rem;">보드에 올리기</button>
+        </div>
+      </section>
+
+      <!-- 게시된 카드 목록 -->
+      <section id="cardsGrid" class="cards-grid"></section>
+    </main>
+  </div>
+
+  <!-- ===================== Cloudflare R2 설정 안내 모달 ===================== -->
+  <div id="r2GuideModal" class="modal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Cloudflare R2 초고속 파일 서버 연결 방법 (월 10GB · 트래픽 무료)</h3>
+        <button type="button" class="btn btn-ghost" id="closeR2GuideBtn">닫기 ✕</button>
+      </div>
+      <div class="modal-body">
+        <p><b>왜 Cloudflare R2가 가장 빠른가요?</b><br>
+        서울 엣지 CDN을 통해 파일을 초고속으로 전송하며, <b>월 10GB 저장 공간과 다운로드 트래픽이 무료</b>입니다. 초대된 10명은 구글 로그인 없이 <b>비밀번호 하나만으로</b> 모든 파일을 업로드·공유할 수 있습니다.</p>
+
+        <h4>1단계. Cloudflare R2 버킷 및 API 토큰 만들기 (2분)</h4>
+        <ol>
+          <li><a href="https://dash.cloudflare.com" target="_blank" rel="noopener noreferrer" style="color:#2563eb;font-weight:800;">dash.cloudflare.com ↗</a> 로그인 → 왼쪽 메뉴 <b>[R2 Object Storage]</b> 클릭</li>
+          <li><b>[Create bucket]</b> → 이름 입력(예: <code>memotong-admin</code>) → 버킷 생성</li>
+          <li>오른쪽 상단 <b>[Manage R2 API Tokens] → [Create API token]</b> 클릭 → 권한 <b>Object Read &amp; Write</b> 선택 → 생성된 <code>Access Key ID</code>와 <code>Secret Access Key</code> 복사</li>
+          <li>R2 개요 화면 우측의 <b>Account ID</b> 복사</li>
+        </ol>
+
+        <h4>2단계. Vercel(<code>memotong</code> 프로젝트) 환경변수 등록 (1분)</h4>
+        <p>Vercel 대시보드 → <b>memotong 프로젝트 → Settings → Environment Variables</b>에 아래 값을 등록한 뒤 <b>Redeploy</b> 하세요.</p>
+        <table class="env-table">
+          <thead><tr><th>환경변수 이름</th><th>입력 값</th><th>비고</th></tr></thead>
+          <tbody>
+            <tr><td><code>ADMIN_MEMO_PIN</code></td><td>원하는 관리자 비밀번호 (예: <code>7777</code> 또는 영숫자)</td><td>초대할 10명에게만 공유</td></tr>
+            <tr><td><code>R2_ACCOUNT_ID</code></td><td>Cloudflare Account ID</td><td>필수</td></tr>
+            <tr><td><code>R2_ACCESS_KEY_ID</code></td><td>R2 API Access Key ID</td><td>필수</td></tr>
+            <tr><td><code>R2_SECRET_ACCESS_KEY</code></td><td>R2 API Secret Access Key</td><td>필수</td></tr>
+            <tr><td><code>R2_BUCKET_NAME</code></td><td>생성한 버킷 이름 (예: <code>memotong-admin</code>)</td><td>필수</td></tr>
+            <tr><td><code>R2_PUBLIC_BASE_URL</code></td><td>(선택) 공개 r2.dev 도메인</td><td>미입력 시에도 비밀번호 프록시로 안전 동작</td></tr>
+          </tbody>
+        </table>
+        <p style="font-size:0.84rem;color:#475569;">참고: 4MB 이하 파일은 R2 CORS 설정 없이도 즉시 업로드됩니다. 4MB~100MB 대용량 파일까지 직접 업로드하려면 R2 버킷 Settings → CORS Policy에 <code>https://memotong.vercel.app</code>, <code>https://t98advisor1.github.io</code>의 <code>PUT</code> 메서드를 허용해 주세요.</p>
+
+        <hr style="border:0;border-top:1px dashed #cbd5e1;margin:18px 0;">
+        <h4>대안 (추천): 100% Cloudflare Worker + R2 직결 연결 (학교망 Vercel 차단 우회 · 95MB 직통)</h4>
+        <p style="font-size:0.86rem;color:#334155;">Vercel을 거치지 않고 <b>Cloudflare Worker</b>로 R2에 직접 연결하면 속도가 가장 빠르고, 95MB 파일까지 CORS 설정 없이 업로드됩니다. 저장소의 <code>cloudflare/worker.js</code>를 Cloudflare Worker에 배포한 뒤 아래에 Worker 주소를 입력해 저장하세요.</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;">
+          <input type="url" id="customWorkerUrlInp" class="inp" placeholder="https://memotong-admin.계정.workers.dev" style="flex:1;min-width:240px;">
+          <button type="button" class="btn btn-primary" id="saveWorkerUrlBtn">Worker 주소 저장</button>
+          <button type="button" class="btn btn-xs" id="resetWorkerUrlBtn">기본값(Vercel) 복원</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+  (function () {
+    'use strict';
+    var LOCAL_BACKUP_KEY = 'tong_padlet_admin_local_v1';
+    var SESSION_PIN_KEY = 'tong_padlet_admin_pin_session';
+    var CUSTOM_API_KEY = 'tong_padlet_admin_api_base_v1';
+
+    function resolveApiBase() {
+      try {
+        var qsApi = new URLSearchParams(location.search).get('api');
+        if (qsApi && /^https?:\/\//i.test(qsApi.trim())) {
+          var cleanQs = qsApi.trim().replace(/\/$/, '');
+          localStorage.setItem(CUSTOM_API_KEY, cleanQs);
+          return cleanQs;
+        }
+        var saved = localStorage.getItem(CUSTOM_API_KEY);
+        if (saved && /^https?:\/\//i.test(saved.trim())) return saved.trim().replace(/\/$/, '');
+      } catch (e) {}
+      return /github\.io$/i.test(location.hostname)
+        ? 'https://memotong.vercel.app/api/admin-r2'
+        : '/api/admin-r2';
+    }
+
+    var API_BASE = resolveApiBase();
+    var adminPin = '';
+    var r2Ready = false;
+    var maxDirectUploadBytes = 3800000;
+    var board = { title: '메모통 관리자 전용 파일 보드', memos: [] };
+    var queuedFiles = [];
+
+    function el(id) { return document.getElementById(id); }
+    function esc(s) { return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+    function isLocalDevHost() {
+      return location.protocol === 'file:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+    }
+    function fmtSize(b) {
+      if (!b) return '';
+      if (b < 1024) return b + 'B';
+      if (b < 1024 * 1024) return (b / 1024).toFixed(1) + 'KB';
+      return (b / (1024 * 1024)).toFixed(1) + 'MB';
+    }
+    function extractUrls(text) {
+      var found = String(text || '').match(/(https?:\/\/[^\s<>"']+|www\.[^\s<>"']+)/gi) || [];
+      var uniq = [];
+      found.forEach(function (u) {
+        var clean = u.replace(/[),.;!?]+$/, '');
+        if (clean && uniq.indexOf(clean) < 0) uniq.push(clean);
+      });
+      return uniq;
+    }
+    function linkify(text) {
+      return esc(text).replace(/(https?:\/\/[^\s<>"']+|www\.[^\s<>"']+)/gi, function (m) {
+        var href = /^https?:\/\//i.test(m) ? m : ('https://' + m);
+        return '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + m + ' ↗</a>';
+      });
+    }
+    function updateComposerLinksBar() {
+      var bar = el('composerLinksBar');
+      if (!bar) return;
+      var urls = extractUrls(el('memoTextInp').value);
+      if (!urls.length) {
+        bar.style.display = 'none';
+        bar.innerHTML = '';
+        return;
+      }
+      bar.style.display = 'flex';
+      bar.innerHTML = '<span style="font-size:0.75rem;font-weight:800;color:#475569;">바로가기 링크:</span>' +
+        urls.map(function (u) {
+          var href = /^https?:\/\//i.test(u) ? u : ('https://' + u);
+          return '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:999px;background:#eff6ff;border:1px solid #93c5fd;color:#1d4ed8;font-size:0.76rem;font-weight:800;text-decoration:none;">' + esc(u.slice(0, 48)) + (u.length > 48 ? '...' : '') + ' ↗</a>';
+        }).join('');
+    }
+    var toastT = null;
+    function toast(msg) {
+      var t = el('toast'); t.textContent = msg; t.classList.add('show');
+      clearTimeout(toastT); toastT = setTimeout(function () { t.classList.remove('show'); }, 2800);
+    }
+
+    async function apiJson(action, method, bodyObj) {
+      var res = await fetch(API_BASE + '?action=' + encodeURIComponent(action), {
+        method: method || 'GET',
+        headers: Object.assign({ 'X-Admin-Pin': adminPin }, bodyObj ? { 'Content-Type': 'application/json' } : {}),
+        body: bodyObj ? JSON.stringify(bodyObj) : undefined
+      });
+      var data = await res.json().catch(function () { return null; });
+      return { status: res.status, ok: res.ok, data: data || {} };
+    }
+
+    function fileAccessUrl(f, forceDownload) {
+      if (f.localDataUrl) return f.localDataUrl;
+      if (f.publicUrl && !forceDownload) return f.publicUrl;
+      return API_BASE + '?action=file&key=' + encodeURIComponent(f.key) +
+        '&name=' + encodeURIComponent(f.name || 'file') +
+        '&pin=' + encodeURIComponent(adminPin) +
+        (forceDownload ? '&dl=1' : '');
+    }
+
+    function renderQueued() {
+      var box = el('queuedFiles');
+      box.innerHTML = '';
+      queuedFiles.forEach(function (f, idx) {
+        var chip = document.createElement('span');
+        chip.className = 'q-chip';
+        chip.innerHTML = esc(f.name) + ' (' + fmtSize(f.size) + ') <button type="button" data-rm="' + idx + '">×</button>';
+        chip.querySelector('button').addEventListener('click', function () {
+          queuedFiles.splice(idx, 1);
+          renderQueued();
+        });
+        box.appendChild(chip);
+      });
+    }
+
+    function renderCards() {
+      el('boardTitleInp').value = board.title || '메모통 관리자 전용 파일 보드';
+      var grid = el('cardsGrid');
+      if (!board.memos.length) {
+        grid.innerHTML = '<div style="grid-column:1/-1;background:#fff;border:2px dashed #cbd5e1;border-radius:16px;padding:42px;text-align:center;color:#64748b;">아직 게시된 자료가 없습니다. 위에서 글이나 파일을 올려 보세요.</div>';
+        return;
+      }
+      grid.innerHTML = board.memos.map(function (m, idx) {
+        var filesHtml = (m.files || []).map(function (f) {
+          var isImg = (f.mime && f.mime.indexOf('image/') === 0) || /\.(png|jpe?g|gif|webp|bmp)$/i.test(f.name || '');
+          var viewUrl = fileAccessUrl(f, false);
+          var dlUrl = fileAccessUrl(f, true);
+          return (isImg ? ('<a href="' + esc(viewUrl) + '" target="_blank" rel="noopener noreferrer"><img class="mc-img" src="' + esc(viewUrl) + '" alt="' + esc(f.name) + '" loading="lazy"></a>') : '') +
+            '<a class="mc-file-link" href="' + esc(dlUrl) + '" target="_blank" rel="noopener noreferrer" download="' + esc(f.name) + '">' +
+              '<span>[파일] ' + esc(f.name) + '</span><span class="mc-file-meta">' + fmtSize(f.size) + ' ↓</span>' +
+            '</a>';
+        }).join('');
+        var ts = m.ts ? new Date(m.ts).toLocaleString('ko-KR') : '';
+        return (
+          '<article class="memo-card" style="background:' + esc(m.color || '#ffffff') + '">' +
+            '<div class="mc-head"><span>' + esc(m.author || '관리자') + '</span><span>' + esc(ts) + '</span></div>' +
+            (m.text ? '<div class="mc-body">' + linkify(m.text) + '</div>' : '') +
+            (filesHtml ? '<div class="mc-files">' + filesHtml + '</div>' : '') +
+            '<div class="mc-foot"><span>첨부 ' + ((m.files || []).length) + '개</span>' +
+              '<button type="button" class="btn btn-xs btn-danger" data-del-id="' + esc(m.id || ('idx_' + idx)) + '" data-del-idx="' + idx + '">삭제</button></div>' +
+          '</article>'
+        );
+      }).join('');
+
+      grid.querySelectorAll('[data-del-idx]').forEach(function (b) {
+        b.addEventListener('click', async function () {
+          var delId = b.getAttribute('data-del-id');
+          var fallbackIdx = parseInt(b.getAttribute('data-del-idx'), 10);
+          if (!confirm('이 게시물과 첨부 파일을 삭제할까요?')) return;
+          if (r2Ready) {
+            var latest = await apiJson('board', 'GET');
+            if (latest.ok && latest.data && latest.data.board && Array.isArray(latest.data.board.memos)) {
+              board = latest.data.board;
+            }
+          }
+          var targetIdx = board.memos.findIndex(function (m) { return m && m.id === delId; });
+          if (targetIdx < 0) targetIdx = fallbackIdx;
+          var target = board.memos[targetIdx];
+          if (targetIdx >= 0 && targetIdx < board.memos.length) {
+            board.memos.splice(targetIdx, 1);
+          }
+          if (r2Ready && target && Array.isArray(target.files)) {
+            for (var k = 0; k < target.files.length; k++) {
+              if (target.files[k].key) {
+                fetch(API_BASE + '?action=delete_file&key=' + encodeURIComponent(target.files[k].key), {
+                  method: 'DELETE', headers: { 'X-Admin-Pin': adminPin }
+                }).catch(function () {});
+              }
+            }
+          }
+          await saveBoardState();
+          renderCards();
+        });
+      });
+    }
+
+    async function saveBoardState() {
+      try { localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify(board)); } catch (e) {}
+      if (r2Ready) {
+        var r = await apiJson('save_board', 'POST', board);
+        if (!r.ok) toast('클라우드 저장 중 오류가 발생했습니다.');
+      }
+    }
+
+    async function loadBoardState() {
+      if (r2Ready) {
+        var r = await apiJson('board', 'GET');
+        if (r.ok && r.data && r.data.board) {
+          board = r.data.board;
+          board.memos = Array.isArray(board.memos) ? board.memos : [];
+          renderCards();
+          return;
+        }
+      }
+      try {
+        var loc = JSON.parse(localStorage.getItem(LOCAL_BACKUP_KEY) || 'null');
+        if (loc && Array.isArray(loc.memos)) board = loc;
+      } catch (e) {}
+      renderCards();
+    }
+
+    async function uploadSingleFile(file) {
+      if (!r2Ready) {
+        if (file.size > 1500000) throw new Error('R2 미연결 상태에서는 1.5MB 이하만 로컬 테스트 가능합니다. Cloudflare R2를 연결해 주세요.');
+        return await new Promise(function (resolve, reject) {
+          var fr = new FileReader();
+          fr.onload = function () { resolve({ name: file.name, mime: file.type, size: file.size, localDataUrl: fr.result }); };
+          fr.onerror = reject;
+          fr.readAsDataURL(file);
+        });
+      }
+      // Vercel: 3.8MB 이하 서버 경유 / Cloudflare Worker: 최대 95MB 직통 업로드
+      if (file.size <= maxDirectUploadBytes) {
+        var res = await fetch(API_BASE + '?action=upload&name=' + encodeURIComponent(file.name), {
+          method: 'POST',
+          headers: {
+            'X-Admin-Pin': adminPin,
+            'X-File-Name': encodeURIComponent(file.name),
+            'X-File-Type': file.type || 'application/octet-stream',
+            'Content-Type': file.type || 'application/octet-stream'
+          },
+          body: file
+        });
+        var data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.message || '업로드 실패');
+        return { key: data.key, name: file.name, mime: file.type, size: file.size, publicUrl: data.publicUrl || '' };
+      }
+      // 대용량 파일: Cloudflare R2 Presigned PUT 직접 업로드
+      var pre = await apiJson('presign', 'POST', { name: file.name, contentType: file.type, size: file.size });
+      if (!pre.ok || !pre.data.putUrl) throw new Error('대용량 업로드 서명 발급 실패');
+      var putRes = await fetch(pre.data.putUrl, {
+        method: 'PUT',
+        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        body: file
+      });
+      if (!putRes.ok) throw new Error('R2 대용량 직접 업로드 실패 (R2 버킷 CORS 설정을 확인해 주세요)');
+      return { key: pre.data.key, name: file.name, mime: file.type, size: file.size, publicUrl: pre.data.publicUrl || '' };
+    }
+
+    async function unlockWithPin(pin) {
+      adminPin = String(pin || '').trim();
+      if (!adminPin) return;
+      el('gateErr').style.display = 'none';
+      el('unlockBtn').disabled = true;
+      el('unlockBtn').textContent = '인증 확인 중...';
+      try {
+        var r = await apiJson('status', 'GET');
+        if (r.status === 401) {
+          el('gateErr').textContent = '비밀번호가 일치하지 않습니다.';
+          el('gateErr').style.display = 'block';
+          return;
+        }
+        if (!r.ok || !r.data || r.data.ok !== true) {
+          throw new Error('HTTP_' + r.status);
+        }
+        r2Ready = Boolean(r.data.r2Ready);
+        maxDirectUploadBytes = Number(r.data.maxDirectUploadBytes) || 3800000;
+        try { sessionStorage.setItem(SESSION_PIN_KEY, adminPin); } catch (e) {}
+        el('gateWrap').style.display = 'none';
+        el('admApp').style.display = 'flex';
+        var st = el('r2StatusText');
+        if (r2Ready) {
+          st.textContent = 'Cloudflare R2 연결됨 (' + (r.data.bucket || '버킷 활성') + ') · 10인 실시간 공유';
+          st.classList.add('is-r2');
+          el('r2Banner').classList.remove('show');
+        } else {
+          st.textContent = 'Cloudflare R2 미연결 (로컬 테스트 모드)';
+          st.classList.remove('is-r2');
+          el('r2Banner').classList.add('show');
+          if (r.data && r.data.missingEnvs && r.data.missingEnvs.length) {
+            el('r2MissingMsg').textContent = '미등록 환경변수: ' + r.data.missingEnvs.join(', ');
+          }
+        }
+        await loadBoardState();
+      } catch (e) {
+        // 로컬 개발/오프라인 테스트 전용 폴백 (라이브 서버에서는 절대 임의 통과 금지)
+        if (isLocalDevHost() && adminPin === '7777') {
+          r2Ready = false;
+          el('gateWrap').style.display = 'none';
+          el('admApp').style.display = 'flex';
+          el('r2StatusText').textContent = '오프라인 로컬 테스트 모드 (배포 후 Cloudflare R2 연결 가능)';
+          el('r2Banner').classList.add('show');
+          await loadBoardState();
+        } else {
+          el('gateErr').textContent = '서버 연결 오류 또는 비밀번호가 일치하지 않습니다.';
+          el('gateErr').style.display = 'block';
+        }
+      } finally {
+        el('unlockBtn').disabled = false;
+        el('unlockBtn').textContent = '관리자 보드 입장';
+      }
+    }
+
+    el('unlockBtn').addEventListener('click', function () { unlockWithPin(el('pinInput').value); });
+    el('pinInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') unlockWithPin(el('pinInput').value); });
+    el('logoutBtn').addEventListener('click', function () {
+      try { sessionStorage.removeItem(SESSION_PIN_KEY); } catch (e) {}
+      location.reload();
+    });
+
+    // 링크 입력 시 스페이스바/엔터로 즉시 하이퍼링크 미리보기 활성화
+    el('memoTextInp').addEventListener('input', updateComposerLinksBar);
+    el('memoTextInp').addEventListener('keyup', function (e) {
+      if (e.key === ' ' || e.key === 'Enter') updateComposerLinksBar();
+    });
+
+    // Ctrl+V 스크린샷 / 파일 붙여넣기 지원
+    document.addEventListener('paste', function (e) {
+      if (el('admApp').style.display !== 'flex') return;
+      var items = e.clipboardData && e.clipboardData.items;
+      if (!items) return;
+      var added = 0;
+      for (var i = 0; i < items.length; i++) {
+        if (items[i].kind === 'file') {
+          var f = items[i].getAsFile();
+          if (f) {
+            var named = f.name ? f : new File([f], 'screenshot_' + Date.now() + '.png', { type: f.type || 'image/png' });
+            queuedFiles.push(named);
+            added++;
+          }
+        }
+      }
+      if (added > 0) {
+        renderQueued();
+        toast('클립보드 파일 ' + added + '개가 첨부 목록에 추가되었습니다.');
+      }
+    });
+
+    // 파일 선택 & 드래그앤드롭
+    var dz = el('fileDropzone');
+    el('filePicker').addEventListener('change', function () {
+      Array.from(this.files || []).forEach(function (f) { queuedFiles.push(f); });
+      this.value = '';
+      renderQueued();
+    });
+    dz.addEventListener('dragover', function (e) { e.preventDefault(); dz.classList.add('over'); });
+    dz.addEventListener('dragleave', function () { dz.classList.remove('over'); });
+    dz.addEventListener('drop', function (e) {
+      e.preventDefault(); dz.classList.remove('over');
+      Array.from((e.dataTransfer && e.dataTransfer.files) || []).forEach(function (f) { queuedFiles.push(f); });
+      renderQueued();
+    });
+
+    // 게시 & 업로드 (10인 동시 사용 시 최신 클라우드 보드와 병합 저장)
+    el('postBtn').addEventListener('click', async function () {
+      var text = (el('memoTextInp').value || '').trim();
+      var author = (el('authorInp').value || '').trim() || '관리자';
+      var color = el('colorInp').value || '#ffffff';
+      if (!text && !queuedFiles.length) { toast('내용을 입력하거나 파일을 첨부해 주세요.'); return; }
+
+      var btn = el('postBtn');
+      var prog = el('uploadProgressText');
+      btn.disabled = true;
+      var uploaded = [];
+      try {
+        for (var i = 0; i < queuedFiles.length; i++) {
+          prog.textContent = '업로드 중 (' + (i + 1) + ' / ' + queuedFiles.length + '): ' + queuedFiles[i].name;
+          uploaded.push(await uploadSingleFile(queuedFiles[i]));
+        }
+        if (r2Ready) {
+          var latest = await apiJson('board', 'GET');
+          if (latest.ok && latest.data && latest.data.board && Array.isArray(latest.data.board.memos)) {
+            board.memos = latest.data.board.memos;
+          }
+        }
+        board.memos.unshift({
+          id: 'am_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 5),
+          author: author,
+          color: color,
+          text: text,
+          files: uploaded,
+          ts: Date.now()
+        });
+        await saveBoardState();
+        el('memoTextInp').value = '';
+        updateComposerLinksBar();
+        queuedFiles = [];
+        renderQueued();
+        renderCards();
+        toast(r2Ready ? 'Cloudflare R2에 업로드하고 보드를 동기화했습니다.' : '로컬 보드에 게시했습니다.');
+      } catch (err) {
+        toast('업로드 실패: ' + (err.message || err));
+      } finally {
+        prog.textContent = '';
+        btn.disabled = false;
+      }
+    });
+
+    el('boardTitleInp').addEventListener('change', function () { board.title = this.value; saveBoardState(); });
+    el('syncRefreshBtn').addEventListener('click', async function () { await loadBoardState(); toast('최신 클라우드 보드를 불러왔습니다.'); });
+    el('printPdfBtn').addEventListener('click', function () { window.print(); });
+    el('openR2GuideBtn').addEventListener('click', function () {
+      try { el('customWorkerUrlInp').value = localStorage.getItem(CUSTOM_API_KEY) || ''; } catch (e) {}
+      el('r2GuideModal').classList.add('show');
+    });
+    el('bannerGuideBtn').addEventListener('click', function () {
+      try { el('customWorkerUrlInp').value = localStorage.getItem(CUSTOM_API_KEY) || ''; } catch (e) {}
+      el('r2GuideModal').classList.add('show');
+    });
+    el('closeR2GuideBtn').addEventListener('click', function () { el('r2GuideModal').classList.remove('show'); });
+    el('r2GuideModal').addEventListener('click', function (e) { if (e.target === el('r2GuideModal')) el('r2GuideModal').classList.remove('show'); });
+
+    el('saveWorkerUrlBtn').addEventListener('click', function () {
+      var val = (el('customWorkerUrlInp').value || '').trim().replace(/\/$/, '');
+      if (!/^https?:\/\//i.test(val)) { toast('https:// 로 시작하는 Worker 주소를 입력해 주세요.'); return; }
+      try { localStorage.setItem(CUSTOM_API_KEY, val); } catch (e) {}
+      API_BASE = val;
+      toast('Cloudflare Worker 주소가 저장되었습니다. 재연결합니다...');
+      setTimeout(function () { location.reload(); }, 600);
+    });
+    el('resetWorkerUrlBtn').addEventListener('click', function () {
+      try { localStorage.removeItem(CUSTOM_API_KEY); } catch (e) {}
+      toast('기본 서버 주소로 복원했습니다. 새로고침합니다...');
+      setTimeout(function () { location.reload(); }, 600);
+    });
+
+    // 세션 유지 복원
+    try {
+      var savedPin = sessionStorage.getItem(SESSION_PIN_KEY);
+      if (savedPin) unlockWithPin(savedPin);
+    } catch (e) {}
+  })();
+  </script>
+</body>
+</html>
