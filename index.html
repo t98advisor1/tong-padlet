@@ -6,6 +6,7 @@
   <title>T-ong 패들렛 | 실시간 수업 메모보드 · 지도 보드</title>
   <link rel="stylesheet" href="./style.css">
   <script src="./qr-lib.js"></script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
   <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" defer></script>
 </head>
 <body>
@@ -27,6 +28,7 @@
       </div>
 
       <div class="tp-actions">
+        <button type="button" class="tp-btn tp-btn-google" id="googleLoginBtn" title="구글 계정으로 로그인해 내 구글 시트에 보드를 직접 저장·불러오기">G 구글 로그인</button>
         <button type="button" class="tp-btn tp-btn-help" id="openManualBtn">사용설명서</button>
         <button type="button" class="tp-btn tp-btn-ghost" id="openBoardsBtn" title="저장된 내 보드 목록 보기 · 새 창으로 보드 열기">내 보드함</button>
         <button type="button" class="tp-btn tp-btn-qr" id="openQrBtn">QR 학생 참여</button>
@@ -37,10 +39,13 @@
       </div>
     </header>
 
-    <!-- 서브 툴바: 빠른 작성 · 검색 · 모둠 수 · 데모/CSV -->
+    <!-- 서브 툴바: 빠른 작성 · 새 메모보드 · 시트 저장/불러오기 · 검색 · 데모/CSV -->
     <div class="tp-subbar no-print">
       <div class="tp-sub-left">
-        <button type="button" class="tp-btn tp-btn-primary" id="openComposeBtn">+ 새 메모 작성</button>
+        <button type="button" class="tp-btn tp-btn-primary" id="openComposeBtn">+ 새 메모</button>
+        <button type="button" class="tp-btn tp-btn-xs tp-btn-newboard" id="quickNewBoardBtn" title="새 구글 시트·새 수업을 위한 빈 메모보드 새로 만들기">+ 새 메모보드</button>
+        <button type="button" class="tp-btn tp-btn-xs tp-btn-sheet-save" id="sheetSaveBtn" title="현재 로컬 보드의 메모를 내 구글 시트에 저장">시트 저장</button>
+        <button type="button" class="tp-btn tp-btn-xs tp-btn-sheet-load" id="sheetLoadBtn" title="내 구글 시트에 저장된 메모를 현재 보드로 불러오기">시트 불러오기</button>
         <div class="tp-group-ctrl" id="groupCountWrap" style="display:none;">
           <label for="groupCountSelect">모둠 수</label>
           <select id="groupCountSelect">
@@ -231,6 +236,19 @@
         <button type="button" class="tp-close" data-close="settingsModal">&times;</button>
       </div>
       <div class="tp-modal-body">
+        <div class="tp-gsync-box">
+          <div class="tp-gsync-row">
+            <div>
+              <b id="googleAccountStatus">구글 계정 미연결 (로컬 저장 모드)</b>
+              <small id="googleSheetLinkInfo" class="tp-help">구글 로그인 후 [새 구글 시트 만들기]를 누르면 내 구글 드라이브에 전용 시트가 자동 생성되어 저장·불러오기가 가능합니다.</small>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="tp-btn tp-btn-google" id="settingsGoogleLoginBtn">G 구글 로그인</button>
+              <button type="button" class="tp-btn tp-btn-xs" id="createNewGoogleSheetBtn">새 구글 시트 만들기</button>
+              <a href="#" target="_blank" rel="noopener noreferrer" class="tp-btn tp-btn-xs" id="openLinkedSheetLink" style="display:none;">내 시트 열기 ↗</a>
+            </div>
+          </div>
+        </div>
         <div class="tp-field">
           <label for="apiUrlInput">Google Apps Script 웹앱 URL (선택 · T-ong 마스터 시트 호환)</label>
           <input type="url" id="apiUrlInput" class="tp-input" placeholder="https://script.google.com/macros/s/.../exec">
@@ -321,6 +339,29 @@
             </li>
             <li><b>메모보드에 붙여넣기</b>: 메모보드 상단 <b>[연동 · 설정]</b> 버튼을 누르고 <b>카카오맵 JavaScript 키</b> 칸에 붙여넣은 뒤 <b>[설정 저장]</b>을 누르면 즉시 카카오맵으로 전환됩니다. (키는 이 브라우저에만 안전하게 저장됩니다.)</li>
           </ol>
+
+          <div class="tp-kakao-shots">
+            <figure class="tp-shot-1col">
+              <figcaption><span class="tp-shot-step">1단계</span> <b>카카오 개발자 로그인 → 애플리케이션 추가하기</b></figcaption>
+              <img src="./assets/guide/kakao_step1_add_app.png" alt="카카오 개발자 애플리케이션 추가하기 화면" loading="lazy">
+            </figure>
+            <figure class="tp-shot-1col">
+              <figcaption><span class="tp-shot-step">2단계</span> <b>앱 설정 → 앱 키 → [JavaScript 키] 복사</b> (REST API 키 아님)</figcaption>
+              <img src="./assets/guide/kakao_step2_js_key.png" alt="카카오 개발자 JavaScript 키 복사 화면" loading="lazy">
+            </figure>
+            <figure class="tp-shot-1col">
+              <figcaption><span class="tp-shot-step">3단계</span> <b>앱 설정 → 플랫폼 → Web 플랫폼에 사이트 도메인 등록</b></figcaption>
+              <img src="./assets/guide/kakao_step3_web_domain.png" alt="카카오 개발자 Web 플랫폼 도메인 등록 화면" loading="lazy">
+            </figure>
+            <figure class="tp-shot-1col">
+              <figcaption><span class="tp-shot-step">4단계</span> <b>제품 설정 → 카카오맵 → 활성화 설정 ON 켜기</b></figcaption>
+              <img src="./assets/guide/kakao_step4_enable_map.png" alt="카카오맵 활성화 설정 ON 화면" loading="lazy">
+            </figure>
+            <figure class="tp-shot-1col">
+              <figcaption><span class="tp-shot-step">5단계</span> <b>메모보드 [연동 · 설정]에 JavaScript 키 붙여넣기 → [설정 저장]</b></figcaption>
+              <img src="./assets/guide/kakao_step5_paste_key.png" alt="메모보드 설정창에 카카오맵 JavaScript 키 붙여넣기 화면" loading="lazy">
+            </figure>
+          </div>
         </section>
 
         <section class="tp-manual-sec-fs" id="tpSec2">

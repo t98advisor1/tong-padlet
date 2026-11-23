@@ -427,6 +427,7 @@
       roomCode: saved.roomCode || String(Math.floor(100000 + Math.random() * 900000)),
       apiUrl: params.get('api') || saved.apiUrl || '',
       boardId: params.get('board') || saved.boardId || ('board-' + activeLocalId),
+      sheetId: saved.sheetId || '',
       kakaoKey: localStorage.getItem(KAKAO_STORAGE_KEY) || '',
       memos: Array.isArray(saved.memos) ? saved.memos : [],
       search: ''
@@ -446,6 +447,7 @@
         roomCode: state.roomCode,
         apiUrl: state.apiUrl,
         boardId: state.boardId,
+        sheetId: state.sheetId,
         memos: state.memos,
         updatedAt: Date.now()
       };
@@ -688,6 +690,201 @@
       }, jitterMs);
     }
     if (state.apiUrl) { syncFromSheet(true); scheduleNextPoll(); }
+
+    // ==================== 구글 로그인 & 직접 구글 시트 저장/불러오기/새 시트 ====================
+    var GOOGLE_CLIENT_ID = '777531321307-609ro9rson4sqjqakvjjogib885u26n3.apps.googleusercontent.com';
+    var googleToken = '';
+    var googleUser = null;
+    try { googleUser = JSON.parse(localStorage.getItem('tong_padlet_guser_v1') || 'null'); } catch (e) {}
+    var tokenClient = null;
+
+    function updateGoogleUi() {
+      var btn = el('googleLoginBtn');
+      var sBtn = el('settingsGoogleLoginBtn');
+      var stEl = el('googleAccountStatus');
+      var infoEl = el('googleSheetLinkInfo');
+      var openLk = el('openLinkedSheetLink');
+      if (googleUser && googleUser.email) {
+        var label = (googleUser.name || googleUser.email.split('@')[0]) + '님';
+        if (btn) { btn.textContent = 'G ' + label; btn.classList.add('is-signed-in'); }
+        if (sBtn) { sBtn.textContent = 'G ' + label + ' (재인증)'; sBtn.classList.add('is-signed-in'); }
+        if (stEl) stEl.textContent = '구글 계정 연결됨: ' + googleUser.email;
+      }
+      if (state.sheetId) {
+        var sUrl = 'https://docs.google.com/spreadsheets/d/' + state.sheetId + '/edit';
+        if (infoEl) infoEl.textContent = '연결된 구글 시트 ID: ' + state.sheetId + ' (시트 저장/불러오기 가능)';
+        if (openLk) { openLk.href = sUrl; openLk.style.display = 'inline-flex'; }
+      } else {
+        if (openLk) openLk.style.display = 'none';
+      }
+    }
+    updateGoogleUi();
+
+    function requestGoogleToken(onSuccess) {
+      if (!window.google || !window.google.accounts || !window.google.accounts.oauth2) {
+        showToast('구글 로그인 라이브러리를 불러오는 중입니다. 잠시 후 다시 눌러 주세요.');
+        return;
+      }
+      if (!tokenClient) {
+        tokenClient = window.google.accounts.oauth2.initTokenClient({
+          client_id: GOOGLE_CLIENT_ID,
+          scope: 'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email',
+          callback: async function (resp) {
+            if (!resp || resp.error || !resp.access_token) {
+              showToast('구글 로그인이 취소되었거나 도메인 승인 설정이 필요합니다.');
+              return;
+            }
+            googleToken = resp.access_token;
+            try {
+              var uRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+                headers: { Authorization: 'Bearer ' + googleToken }
+              });
+              if (uRes.ok) {
+                googleUser = await uRes.json();
+                localStorage.setItem('tong_padlet_guser_v1', JSON.stringify(googleUser));
+              }
+            } catch (e) {}
+            updateGoogleUi();
+            showToast('구글 계정으로 로그인되었습니다.');
+            if (typeof tokenClient._afterAuth === 'function') {
+              var fn = tokenClient._afterAuth;
+              tokenClient._afterAuth = null;
+              fn();
+            }
+          }
+        });
+      }
+      tokenClient._afterAuth = onSuccess || null;
+      tokenClient.requestAccessToken({ prompt: googleToken ? '' : 'consent' });
+    }
+
+    async function createGoogleSheetForBoard() {
+      if (!googleToken) {
+        requestGoogleToken(createGoogleSheetForBoard);
+        return;
+      }
+      showToast('내 구글 드라이브에 새 메모보드 시트를 만드는 중...');
+      try {
+        var res = await fetch('https://sheets.googleapis.com/v4/spreadsheets', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + googleToken, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            properties: { title: '[T-ong 메모보드] ' + (state.title || '수업 메모보드') },
+            sheets: [{ properties: { title: '메모보드' } }]
+          })
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        var data = await res.json();
+        state.sheetId = data.spreadsheetId;
+        persist();
+        updateGoogleUi();
+        await saveBoardToGoogleSheet();
+      } catch (e) {
+        showToast('새 구글 시트 생성 실패: 구글 로그인 권한을 확인해 주세요.');
+      }
+    }
+
+    async function saveBoardToGoogleSheet() {
+      // 1) 구글 로그인 직접 시트 저장 우선
+      if (googleToken) {
+        if (!state.sheetId) {
+          await createGoogleSheetForBoard();
+          return;
+        }
+        var values = [['ID', '작성자', '모둠', '색상', '내용', '좋아요', '시각']];
+        state.memos.forEach(function (m) {
+          values.push([
+            m.id || '', m.author || '익명', m.group || '공통', m.color || '#fef3c7',
+            m.text || '', String(m.likes || 0), m.ts ? new Date(m.ts).toISOString() : ''
+          ]);
+        });
+        try {
+          await fetch('https://sheets.googleapis.com/v4/spreadsheets/' + state.sheetId + '/values/A1:G1000:clear', {
+            method: 'POST',
+            headers: { Authorization: 'Bearer ' + googleToken }
+          });
+          var res = await fetch('https://sheets.googleapis.com/v4/spreadsheets/' + state.sheetId + '/values/A1:G' + values.length + '?valueInputOption=RAW', {
+            method: 'PUT',
+            headers: { Authorization: 'Bearer ' + googleToken, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ values: values })
+          });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          showToast('구글 시트에 메모 ' + state.memos.length + '건을 저장했습니다.');
+        } catch (e) {
+          showToast('구글 시트 저장 오류: 다시 로그인 후 시도해 주세요.');
+        }
+        return;
+      }
+      // 2) Apps Script 웹앱 URL이 연결되어 있으면 해당 시트로 전송
+      if (state.apiUrl) {
+        showToast('연결된 Apps Script 웹앱 시트에 동기화 중...');
+        for (var i = 0; i < state.memos.length; i++) {
+          var m = state.memos[i];
+          try {
+            await fetch(state.apiUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({ action: 'memo_add', boardId: state.boardId, author: m.author, color: m.color, text: m.text })
+            });
+          } catch (e) {}
+        }
+        showToast('Apps Script 시트 저장 요청을 완료했습니다.');
+        return;
+      }
+      // 3) 미연결 시 구글 로그인 유도
+      requestGoogleToken(saveBoardToGoogleSheet);
+    }
+
+    async function loadBoardFromGoogleSheet() {
+      if (googleToken && state.sheetId) {
+        try {
+          var res = await fetch('https://sheets.googleapis.com/v4/spreadsheets/' + state.sheetId + '/values/A2:G1000', {
+            headers: { Authorization: 'Bearer ' + googleToken }
+          });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          var data = await res.json();
+          var rows = Array.isArray(data.values) ? data.values : [];
+          if (!rows.length) { showToast('시트에 저장된 메모가 없습니다.'); return; }
+          state.memos = rows.map(function (r) {
+            return {
+              id: r[0] || uid(),
+              author: r[1] || '익명',
+              group: r[2] || '공통',
+              color: r[3] || '#fef3c7',
+              text: r[4] || '',
+              likes: Number(r[5]) || 0,
+              ts: r[6] ? Date.parse(r[6]) || Date.now() : Date.now()
+            };
+          });
+          persist();
+          renderBoard();
+          showToast('구글 시트에서 메모 ' + state.memos.length + '건을 불러왔습니다.');
+        } catch (e) {
+          showToast('구글 시트 불러오기 실패: 다시 로그인 후 시도해 주세요.');
+        }
+        return;
+      }
+      if (state.apiUrl) {
+        syncFromSheet(false);
+        return;
+      }
+      requestGoogleToken(function () {
+        if (state.sheetId) loadBoardFromGoogleSheet();
+        else showToast('먼저 [연동 · 설정]에서 [새 구글 시트 만들기]를 누르거나 웹앱 URL을 입력해 주세요.');
+      });
+    }
+
+    if (el('googleLoginBtn')) el('googleLoginBtn').addEventListener('click', function () { requestGoogleToken(); });
+    if (el('settingsGoogleLoginBtn')) el('settingsGoogleLoginBtn').addEventListener('click', function () { requestGoogleToken(); });
+    if (el('createNewGoogleSheetBtn')) el('createNewGoogleSheetBtn').addEventListener('click', createGoogleSheetForBoard);
+    if (el('sheetSaveBtn')) el('sheetSaveBtn').addEventListener('click', saveBoardToGoogleSheet);
+    if (el('sheetLoadBtn')) el('sheetLoadBtn').addEventListener('click', loadBoardFromGoogleSheet);
+    if (el('quickNewBoardBtn')) {
+      el('quickNewBoardBtn').addEventListener('click', function () {
+        var newId = 'b_' + Date.now().toString(36);
+        location.href = location.origin + location.pathname + '?b=' + encodeURIComponent(newId);
+      });
+    }
 
     // 모달 열기/닫기
     function openModal(id) { el(id).classList.add('show'); }
