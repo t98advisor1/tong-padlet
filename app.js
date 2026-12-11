@@ -336,31 +336,76 @@
     }
 
     // PeerJS 연결 (P2P 무설정 실시간)
+    // 10초 안에 연결이 안 되면 실패 원인과 다시 시도 버튼을 보여줌
+    var stuPeer = null;
+    var stuConnTimer = null;
+    var stuConnected = false;
+    var stuLibDeadline = 0;
+    var stuConnGen = 0;
+    var STU_CONN_FAIL_MSG = '실시간 보드에 연결하지 못했습니다. 방 코드가 바뀌었거나 선생님 화면이 꺼져 있을 수 있습니다. QR 코드를 다시 스캔하거나 아래 버튼으로 다시 시도해 주세요.';
+    function showStuConnFail(msg) {
+      if (stuConnected) return;
+      if (stuConnTimer) { clearTimeout(stuConnTimer); stuConnTimer = null; }
+      subEl.textContent = msg;
+      el('stuRetryBtn').style.display = 'block';
+    }
     function connectPeer() {
+      stuConnected = false;
+      stuConnGen++;
+      var gen = stuConnGen;
+      if (stuConnTimer) { clearTimeout(stuConnTimer); stuConnTimer = null; }
+      el('stuRetryBtn').style.display = 'none';
       if (!roomCode) {
         if (apiUrl) subEl.textContent = '구글 시트 클라우드 보드에 연결되었습니다.';
         else subEl.textContent = '방 코드가 없습니다. 선생님 화면의 QR 코드를 다시 스캔해 주세요.';
         return;
       }
+      subEl.textContent = '실시간 보드에 연결 중입니다...';
       if (typeof window.Peer !== 'function') {
+        if (!stuLibDeadline) stuLibDeadline = Date.now() + 10000;
+        if (Date.now() >= stuLibDeadline) {
+          stuLibDeadline = 0;
+          showStuConnFail('실시간 연결 기능을 불러오지 못했습니다. 인터넷 연결을 확인하고 다시 시도해 주세요.');
+          return;
+        }
         setTimeout(connectPeer, 400);
         return;
       }
+      stuLibDeadline = 0;
+      stuConnTimer = setTimeout(function () {
+        if (gen !== stuConnGen) return;
+        if (apiUrl) subEl.textContent = '실시간 방에 연결하지 못했습니다. 구글 시트 클라우드 모드로 전송합니다.';
+        else showStuConnFail(STU_CONN_FAIL_MSG);
+      }, 10000);
       var peer = new window.Peer();
+      stuPeer = peer;
       peer.on('open', function () {
+        if (gen !== stuConnGen) return;
         var conn = peer.connect('tong-padlet-' + roomCode, { reliable: true });
         conn.on('open', function () {
+          if (gen !== stuConnGen) return;
           peerConn = conn;
+          stuConnected = true;
+          if (stuConnTimer) { clearTimeout(stuConnTimer); stuConnTimer = null; }
+          el('stuRetryBtn').style.display = 'none';
           subEl.textContent = '실시간 교실 보드(방 ' + roomCode + ')에 연결되었습니다!';
         });
         conn.on('error', function () {
+          if (gen !== stuConnGen) return;
           if (apiUrl) subEl.textContent = '구글 시트 클라우드 모드로 전송합니다.';
+          else showStuConnFail(STU_CONN_FAIL_MSG);
         });
       });
       peer.on('error', function () {
+        if (gen !== stuConnGen) return;
         if (apiUrl) subEl.textContent = '구글 시트 클라우드 모드로 전송합니다.';
+        else showStuConnFail(STU_CONN_FAIL_MSG);
       });
     }
+    el('stuRetryBtn').addEventListener('click', function () {
+      if (stuPeer) { try { stuPeer.destroy(); } catch (e) {} stuPeer = null; }
+      connectPeer();
+    });
     connectPeer();
 
     function showStuFeedback(msg, ok) {
@@ -588,9 +633,13 @@
       root.querySelectorAll('[data-del]').forEach(function (btn) {
         btn.addEventListener('click', function () {
           var id = btn.getAttribute('data-del');
+          var target = state.memos.find(function (x) { return x.id === id; });
+          var label = target ? ('‘' + cleanAuthor(target) + '’의 메모') : '이 메모';
+          if (!confirm(label + '를 삭제할까요? 삭제한 메모는 되돌릴 수 없습니다.')) return;
           state.memos = state.memos.filter(function (x) { return x.id !== id; });
           persist();
           renderBoard();
+          showToast('메모를 삭제했습니다.');
         });
       });
     }
@@ -676,6 +725,8 @@
     }
 
     // PeerJS 교사용 호스트 시작
+    // 방 코드가 바뀌면 기존 QR·링크와 방이 달라지므로 교사에게 반드시 알림
+    var roomCodeChangedMsg = '';
     function startPeerHost() {
       var badge = el('connStatusBadge');
       if (typeof window.Peer !== 'function') {
@@ -684,10 +735,15 @@
       }
       var peer = new window.Peer('tong-padlet-' + state.roomCode);
       peer.on('open', function () {
-        badge.textContent = state.apiUrl
-          ? ('실시간 방 ' + state.roomCode + ' + 구글 시트 연동')
-          : ('실시간 방 ' + state.roomCode + ' 활성 (QR 참여 가능)');
-        badge.classList.add('is-live');
+        if (roomCodeChangedMsg) {
+          badge.textContent = roomCodeChangedMsg;
+          badge.classList.remove('is-live');
+        } else {
+          badge.textContent = state.apiUrl
+            ? ('실시간 방 ' + state.roomCode + ' + 구글 시트 연동')
+            : ('실시간 방 ' + state.roomCode + ' 활성 (QR 참여 가능)');
+          badge.classList.add('is-live');
+        }
       });
       peer.on('connection', function (conn) {
         conn.on('data', function (msg) {
@@ -703,9 +759,13 @@
       });
       peer.on('error', function (err) {
         if (err && err.type === 'unavailable-id') {
+          var oldCode = state.roomCode;
           state.roomCode = String(Math.floor(1000 + Math.random() * 9000));
           persist();
+          roomCodeChangedMsg = '⚠ 방 코드가 ' + oldCode + ' → ' + state.roomCode + '로 바뀌었습니다. QR·링크를 다시 공유해 주세요.';
           startPeerHost();
+          showToast('방 코드가 ' + state.roomCode + '로 바뀌었습니다. 학생 참여 QR·링크를 다시 공유해 주세요.');
+          renderQrModal();
         } else {
           badge.textContent = state.apiUrl ? '구글 시트 연동 모드' : '로컬 모드 (방 재연결 중)';
         }
@@ -1197,8 +1257,8 @@
     el('mapSearchBtn').addEventListener('click', runTeacherMapSearch);
     el('mapSearchInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); runTeacherMapSearch(); } });
 
-    // QR 학생 참여 모달
-    el('openQrBtn').addEventListener('click', function () {
+    // QR 학생 참여 모달 (방 코드가 바뀌면 QR·링크도 새로 그려야 함)
+    function renderQrModal() {
       var base = location.origin + location.pathname;
       var q = new URLSearchParams();
       q.set('join', '1');
@@ -1220,6 +1280,18 @@
         qr.make();
         wrap.innerHTML = qr.createSvgTag({ cellSize: 5, margin: 2 });
       }
+    }
+    el('openQrBtn').addEventListener('click', function () {
+      // 새 QR을 확인했으면 방 코드 변경 안내를 해제하고 상태 배지를 정상으로 복원
+      if (roomCodeChangedMsg) {
+        roomCodeChangedMsg = '';
+        var badge = el('connStatusBadge');
+        badge.textContent = state.apiUrl
+          ? ('실시간 방 ' + state.roomCode + ' + 구글 시트 연동')
+          : ('실시간 방 ' + state.roomCode + ' 활성 (QR 참여 가능)');
+        badge.classList.add('is-live');
+      }
+      renderQrModal();
       openModal('qrModal');
     });
 
@@ -1302,6 +1374,7 @@
 
     // 샘플 채우기 & 전체 비우기
     el('fillDemoBtn').addEventListener('click', function () {
+      if (!confirm('수업 샘플 메모 4건을 보드에 채울까요?')) return;
       var samples = [
         { author: '[1모둠] 김민수', group: '1모둠', color: '#fef3c7', text: '경복궁 근정전의 비례와 대칭 구조를 사진으로 조사했습니다. [[MAP:37.579617,126.977041|경복궁]]', likes: 5 },
         { author: '[2모둠] 이서연', group: '2모둠', color: '#dbeafe', text: '남산서울타워에서 바라본 한강 교량의 포물선 아치 구조를 정리했어요. [[MAP:37.551169,126.988227|남산서울타워]]', likes: 8 },

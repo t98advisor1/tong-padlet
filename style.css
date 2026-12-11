@@ -755,10 +755,6 @@ html, body {
   .tp-map-canvas { min-height: 320px; }
 }
 
-@media print {
-  @page { size: A4 portrait; margin: 14mm; }
-  body { background: #ffffff !important; }
-  .no-print, .tp-modal, /* 내 보드 보관함 모달 */
 .tp-modal-boards { width: min(680px, 95vw); }
 .tp-kicker-sm { display: block; font-size: 0.72rem; font-weight: 800; color: #2563eb; margin-bottom: 2px; }
 .tp-boards-top {
@@ -833,7 +829,11 @@ html, body {
   background: #eff6ff; color: #1e40af; padding: 2px 6px; border-radius: 5px; font-size: 0.94em;
 }
 
-.tp-toast { display: none !important; }
+@media print {
+  @page { size: A4 portrait; margin: 14mm; }
+  body { background: #ffffff !important; }
+  .no-print, .tp-modal, .tp-toast { display: none !important; }
+
   .tp-print-only { display: block !important; }
   .tp-rep-head {
     border-bottom: 2px solid #0f172a;
@@ -876,4 +876,17 @@ html, body {
     color: #1d4ed8;
     font-weight: 700;
   }
+}
+
+/* 모바일 390px 폭: 상단 툴바를 한 줄 가로 스크롤로 축소해 보드 영역 확보 */
+@media (max-width: 520px) {
+  .tp-header { padding: 8px 10px; gap: 8px; }
+  .tp-title-input { min-width: 0; font-size: 0.9rem; }
+  .tp-mode-btn { padding: 5px 9px; font-size: 0.76rem; }
+  .tp-actions { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; padding-bottom: 2px; }
+  .tp-subbar { padding: 8px 10px; gap: 6px; }
+  .tp-sub-left, .tp-sub-right { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; }
+  .tp-search { min-width: 140px; }
+  .tp-btn { padding: 6px 10px; font-size: 0.78rem; }
+  .tp-count-pill { display: none; }
 }
