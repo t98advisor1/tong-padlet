@@ -1,6 +1,6 @@
 // Cloudflare R2 Admin-Only Memo Board & All-File Upload API (/api/admin-r2)
 // - Zero external dependencies: pure Node.js built-in crypto AWS Signature Version 4 (SigV4)
-// - Protected by server-side password (Vercel env: ADMIN_MEMO_PIN, fallback: '7777')
+// - Protected by server-side password (Vercel env: ADMIN_MEMO_PIN, 8자 이상 필수. 없으면 API가 잠깁니다)
 // - Required Vercel Env Vars for Cloudflare R2:
 //     R2_ACCOUNT_ID       : Cloudflare Account ID (32-char hex)
 //     R2_ACCESS_KEY_ID    : R2 API Token Access Key ID
@@ -8,7 +8,7 @@
 //     R2_BUCKET_NAME      : R2 Bucket Name (e.g. memotong-admin)
 //   Optional:
 //     R2_PUBLIC_BASE_URL  : Optional public r2.dev or custom domain (faster direct CDN delivery)
-//     ADMIN_MEMO_PIN      : Admin access password (default '7777')
+//     ADMIN_MEMO_PIN      : Admin access password (required, at least 8 characters)
 
 const crypto = require('crypto');
 
@@ -53,17 +53,50 @@ function getQuery(req) {
   }
 }
 
-function verifyPin(req, query) {
-  const required = cleanEnv(process.env.ADMIN_MEMO_PIN) || '7777';
-  const qPin = (query && query.pin) ? String(query.pin) : '';
-  const hPin = req.headers['x-admin-pin'] ? String(req.headers['x-admin-pin']) : '';
-  const provided = (hPin || qPin).trim();
-  if (!provided) return false;
-  const a = Buffer.from(provided, 'utf8');
-  const b = Buffer.from(required, 'utf8');
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+const MIN_PIN_LENGTH = 8;
+const MAX_FAILS = 5;
+const FAIL_WINDOW_MS = 10 * 60 * 1000;
+const failLog = new Map(); // IP별 실패 기록 (서버 인스턴스 메모리)
+
+function clientIp(req) {
+  const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return fwd || String(req.headers['x-real-ip'] || (req.socket && req.socket.remoteAddress) || 'unknown');
 }
+function isLockedOut(ip) {
+  const rec = failLog.get(ip);
+  if (!rec) return false;
+  if (Date.now() - rec.first > FAIL_WINDOW_MS) { failLog.delete(ip); return false; }
+  return rec.count >= MAX_FAILS;
+}
+function recordFail(ip) {
+  const now = Date.now();
+  const rec = failLog.get(ip);
+  if (!rec || now - rec.first > FAIL_WINDOW_MS) failLog.set(ip, { first: now, count: 1 });
+  else rec.count += 1;
+  if (failLog.size > 5000) failLog.clear();
+}
+
+// 'ok' | 'bad' | 'not_set'
+// 비밀번호는 X-Admin-Pin 헤더로만 받습니다 (주소에 넣으면 기록에 남기 때문)
+function verifyPin(req) {
+  const required = cleanEnv(process.env.ADMIN_MEMO_PIN);
+  if (!required || required.length < MIN_PIN_LENGTH) return 'not_set';
+  const provided = req.headers['x-admin-pin'] ? String(req.headers['x-admin-pin']).trim() : '';
+  if (!provided) return 'bad';
+  const a = crypto.createHash('sha256').update(provided, 'utf8').digest();
+  const b = crypto.createHash('sha256').update(required, 'utf8').digest();
+  return crypto.timingSafeEqual(a, b) ? 'ok' : 'bad';
+}
+
+function allowedOrigin(origin) {
+  const o = String(origin || '');
+  if (o === 'https://memotong.vercel.app' || o === 'https://t98advisor1.github.io') return o;
+  if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(o)) return o;
+  return '';
+}
+
+// 브라우저에서 바로 열면 스크립트가 실행될 수 있는 형식은 내려받기로만 제공합니다
+const UNSAFE_INLINE_RE = /^(text\/html|application\/xhtml|image\/svg|text\/xml|application\/xml|text\/javascript|application\/javascript|application\/x-javascript)/i;
 
 // ==================== AWS Signature Version 4 (Cloudflare R2) ====================
 function sha256Hex(data) {
@@ -177,7 +210,11 @@ function sendJson(res, status, data) {
 }
 
 module.exports = async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const origin = allowedOrigin(req.headers.origin);
+  if (origin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Admin-Pin, X-File-Name, X-File-Type');
 
@@ -185,9 +222,21 @@ module.exports = async function handler(req, res) {
 
   const query = getQuery(req);
 
-  if (!verifyPin(req, query)) {
+  const ip = clientIp(req);
+  if (isLockedOut(ip)) {
+    res.setHeader('Retry-After', String(Math.ceil(FAIL_WINDOW_MS / 1000)));
+    return sendJson(res, 429, { ok: false, error: 'TOO_MANY_ATTEMPTS', message: '비밀번호를 여러 번 틀려 10분 동안 잠겼습니다. 잠시 뒤 다시 시도해 주세요.' });
+  }
+  const pinResult = verifyPin(req);
+  if (pinResult === 'not_set') {
+    return sendJson(res, 503, { ok: false, error: 'PIN_NOT_SET', message: 'Vercel 환경변수 ADMIN_MEMO_PIN(8자 이상)이 설정되지 않아 관리자 보드가 잠겨 있습니다.' });
+  }
+  if (pinResult !== 'ok') {
+    recordFail(ip);
+    await new Promise(function (r) { setTimeout(r, 800); });
     return sendJson(res, 401, { ok: false, error: 'INVALID_PIN', message: '관리자 비밀번호가 올바르지 않습니다.' });
   }
+  failLog.delete(ip);
 
   const action = String(query.action || 'status').trim();
   const cfg = getR2Config();
@@ -298,8 +347,10 @@ module.exports = async function handler(req, res) {
       const buf = Buffer.from(await r.arrayBuffer());
       const ct = r.headers.get('content-type') || 'application/octet-stream';
       const downloadName = String(query.name || key.split('/').pop() || 'file');
-      const disp = (query.dl === '1') ? 'attachment' : 'inline';
+      const disp = (query.dl === '1' || UNSAFE_INLINE_RE.test(ct)) ? 'attachment' : 'inline';
       res.setHeader('Content-Type', ct);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'");
       res.setHeader('Content-Disposition', disp + "; filename*=UTF-8''" + encodeURIComponent(downloadName));
       res.setHeader('Cache-Control', 'private, max-age=3600');
       return res.status(200).send(buf);

@@ -12,6 +12,36 @@
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
+  // 학생·시트·백업 파일에서 들어온 메모를 화면에 쓰기 전에 모양과 길이를 검사합니다
+  var MAX_MEMO_TEXT = 1000;
+  var MAX_AUTHOR = 40;
+  function cleanColor(c) {
+    var v = String(c || '').trim().toLowerCase();
+    return /^#[0-9a-f]{6}$/.test(v) ? v : '#fef3c7';
+  }
+  function sanitizeMemo(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    var text = String(raw.text == null ? '' : raw.text).slice(0, MAX_MEMO_TEXT + 80); // 지도 위치 표시 여유분
+    if (!text.trim()) return null;
+    var ts = Number(raw.ts);
+    if (!isFinite(ts) || ts <= 0) ts = Date.now();
+    var m = {
+      id: String(raw.id || '').replace(/[^A-Za-z0-9_\-.:]/g, '').slice(0, 80) || uid(),
+      author: String(raw.author || '익명').replace(/[\r\n\t]+/g, ' ').slice(0, MAX_AUTHOR + 12) || '익명',
+      group: String(raw.group || '공통').replace(/[\r\n\t]+/g, ' ').slice(0, 20),
+      color: cleanColor(raw.color),
+      text: text,
+      likes: Math.max(0, Math.min(9999, parseInt(raw.likes, 10) || 0)),
+      ts: ts
+    };
+    if (raw.pending) m.pending = true;
+    if (raw.src) m.src = String(raw.src).replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 80);
+    if (raw.did) m.did = String(raw.did).replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 40);
+    return m;
+  }
+  function sanitizeMemoList(arr) {
+    return (Array.isArray(arr) ? arr : []).map(sanitizeMemo).filter(Boolean);
+  }
   var URL_RE = /(https?:\/\/[^\s<>"']+|www\.[^\s<>"']+)/gi;
   function normalizeHref(raw) {
     var trimmed = String(raw || '').replace(/[),.;:!?]+$/, '');
@@ -23,7 +53,7 @@
       var clean = match.replace(/[),.;:!?]+$/, '');
       var trail = match.slice(clean.length);
       var href = normalizeHref(clean);
-      return '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer" class="tp-auto-link">' + clean + ' ↗</a>' + trail;
+      return '<a href="' + href + '" target="_blank" rel="noopener noreferrer" class="tp-auto-link">' + clean + ' ↗</a>' + trail;
     });
   }
   function extractUrls(text) {
@@ -58,7 +88,7 @@
       for (var i = 0; i < items.length; i++) {
         if (items[i].kind === 'file' || (items[i].type && items[i].type.indexOf('image/') === 0)) {
           e.preventDefault();
-          notifyFn('이미지·파일 업로드는 지원하지 않습니다. 사진·파일은 패들렛을 이용해 주세요.');
+          notifyFn('이미지·파일 업로드는 지원하지 않습니다. 텍스트 답변이나 웹 링크만 입력해 주세요.');
           return;
         }
       }
@@ -89,6 +119,7 @@
     return clean + ' [[MAP:' + loc.lat.toFixed(6) + ',' + loc.lng.toFixed(6) + '|' + safePlace + ']]';
   }
 
+  var lastGeoSearchAt = 0;
   var toastTimer = null;
   function showToast(msg) {
     var t = el('toast');
@@ -127,12 +158,12 @@
       if (!document.querySelector('link[data-tp-leaflet]')) {
         var lk = document.createElement('link');
         lk.rel = 'stylesheet';
-        lk.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+        lk.href = './vendor/leaflet/leaflet.css';
         lk.setAttribute('data-tp-leaflet', '1');
         document.head.appendChild(lk);
       }
       var s = document.createElement('script');
-      s.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+      s.src = './vendor/leaflet/leaflet.js';
       s.async = true;
       s.onload = function () { resolve(window.L || null); };
       s.onerror = function () { resolve(null); };
@@ -228,7 +259,11 @@
       },
       searchPlaces: function (q) {
         if (!q) return Promise.resolve([]);
-        return fetch('https://nominatim.openstreetmap.org/search?format=json&limit=6&accept-language=ko&q=' + encodeURIComponent(q))
+        // OpenStreetMap 검색 이용 규칙: 1초에 한 번까지
+        var waitMs = Math.max(0, lastGeoSearchAt + 1100 - Date.now());
+        lastGeoSearchAt = Date.now() + waitMs;
+        return new Promise(function (r) { setTimeout(r, waitMs); })
+          .then(function () { return fetch('https://nominatim.openstreetmap.org/search?format=json&limit=6&accept-language=ko&q=' + encodeURIComponent(q)); })
           .then(function (r) { return r.ok ? r.json() : []; })
           .then(function (arr) {
             return (Array.isArray(arr) ? arr : []).map(function (it) {
@@ -248,6 +283,13 @@
     initStudentMode();
   } else {
     initTeacherMode();
+  }
+
+  // 오프라인 안내 화면과 앱 설치(안드로이드 앱 포함)를 위한 서비스 워커
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('./sw.js').catch(function () {});
+    });
   }
 
   // ==================== 학생 QR 참여 모드 ====================
@@ -342,6 +384,15 @@
     var stuConnected = false;
     var stuLibDeadline = 0;
     var stuConnGen = 0;
+    var hostClosed = false;
+    var stuDid = '';
+    try {
+      stuDid = localStorage.getItem('memotong_device_id') || '';
+      if (!stuDid) {
+        stuDid = 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+        localStorage.setItem('memotong_device_id', stuDid);
+      }
+    } catch (e) { stuDid = 'd' + Math.random().toString(36).slice(2, 12); }
     var STU_CONN_FAIL_MSG = '실시간 보드에 연결하지 못했습니다. 방 코드가 바뀌었거나 선생님 화면이 꺼져 있을 수 있습니다. QR 코드를 다시 스캔하거나 아래 버튼으로 다시 시도해 주세요.';
     function showStuConnFail(msg) {
       if (stuConnected) return;
@@ -386,6 +437,7 @@
           if (gen !== stuConnGen) return;
           peerConn = conn;
           stuConnected = true;
+          conn.on('data', handleHostMsg);
           if (stuConnTimer) { clearTimeout(stuConnTimer); stuConnTimer = null; }
           el('stuRetryBtn').style.display = 'none';
           subEl.textContent = '실시간 교실 보드(방 ' + roomCode + ')에 연결되었습니다!';
@@ -407,6 +459,28 @@
       connectPeer();
     });
     connectPeer();
+
+    function setStuClosed(closed) {
+      hostClosed = closed;
+      var b = el('stuSubmitBtn');
+      b.disabled = closed;
+      b.textContent = closed ? '지금은 메모를 받지 않아요' : '보드에 올리기';
+      if (closed) showStuFeedback('선생님이 메모 받기를 잠시 닫았습니다. 다시 열리면 올릴 수 있어요.', false);
+      else el('stuFeedback').style.display = 'none';
+    }
+    function handleHostMsg(msg) {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'status') {
+        setStuClosed(Boolean(msg.closed));
+      } else if (msg.type === 'rejected') {
+        var why = msg.reason === 'blocked' ? '선생님이 이 기기에서 오는 메모를 받지 않도록 설정했습니다.'
+          : (msg.reason === 'too_fast' ? '너무 빨리 연달아 보냈어요. 잠시 뒤 다시 올려 주세요.'
+          : '선생님이 지금은 메모를 받지 않고 있습니다.');
+        showStuFeedback(why, false);
+      } else if (msg.type === 'ack' && msg.pending) {
+        showStuFeedback('메모를 보냈습니다. 선생님이 확인한 뒤 보드에 올라갑니다.', true);
+      }
+    }
 
     function showStuFeedback(msg, ok) {
       var fb = el('stuFeedback');
@@ -433,7 +507,9 @@
       var text = (el('stuMemoInput').value || '').trim();
       var author = (el('stuAuthorInput').value || '').trim() || '익명';
       var group = (groupsCount >= 2 && groupSelect) ? groupSelect.value : '';
+      if (hostClosed) { setStuClosed(true); return; }
       if (!text) { showStuFeedback('메모 내용을 입력해 주세요.', false); return; }
+      if (text.length > MAX_MEMO_TEXT) { showStuFeedback('메모는 ' + MAX_MEMO_TEXT + '자까지 올릴 수 있어요.', false); return; }
       if (layout === 'map' && !selectedLoc) { showStuFeedback('지도에서 위치를 먼저 선택해 주세요.', false); return; }
 
       var finalText = (layout === 'map' && selectedLoc) ? encodeMapTag(text, selectedLoc) : text;
@@ -444,7 +520,8 @@
         color: selectedColor,
         text: finalText,
         likes: 0,
-        ts: Date.now()
+        ts: Date.now(),
+        did: stuDid
       };
 
       var btn = el('stuSubmitBtn');
@@ -479,8 +556,8 @@
         }
       }
 
-      btn.disabled = false;
-      btn.textContent = '보드에 올리기';
+      btn.disabled = hostClosed;
+      btn.textContent = hostClosed ? '지금은 메모를 받지 않아요' : '보드에 올리기';
 
       if (sent) {
         el('stuMemoInput').value = '';
@@ -535,16 +612,21 @@
       boardId: params.get('board') || saved.boardId || ('board-' + activeLocalId),
       sheetId: saved.sheetId || '',
       kakaoKey: localStorage.getItem(KAKAO_STORAGE_KEY) || '',
-      memos: Array.isArray(saved.memos) ? saved.memos : [],
+      memos: sanitizeMemoList(saved.memos),
+      approval: Boolean(saved.approval), // 승인 후 게시
+      closed: false,                     // 참여 닫기 (새로 열면 다시 열림)
+      blocked: Array.isArray(saved.blocked) ? saved.blocked.slice(0, 200) : [],
+      lastBackupAt: Number(saved.lastBackupAt) || 0,
       search: ''
     };
+    try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
 
     var mapAdapter = null;
     var pendingLoc = null;
     var compColor = '#fef3c7';
     var pollTimer = null;
 
-    function persist() {
+    function persist(skipAutoBackup) {
       var payload = {
         localId: state.localId,
         title: state.title,
@@ -555,6 +637,9 @@
         boardId: state.boardId,
         sheetId: state.sheetId,
         memos: state.memos,
+        approval: state.approval,
+        blocked: state.blocked,
+        lastBackupAt: state.lastBackupAt,
         updatedAt: Date.now()
       };
       try {
@@ -565,14 +650,16 @@
         idx.unshift({
           id: state.localId,
           title: state.title || '제목 없는 보드',
-          count: state.memos.length,
+          count: publishedMemos().length,
           roomCode: state.roomCode,
           updatedAt: payload.updatedAt
         });
         writeIndex(idx);
       } catch (e) {}
+      if (!skipAutoBackup) scheduleAutoBackup();
+      updateBackupBadge();
     }
-    persist();
+    persist(true);
 
     el('boardTitleInput').value = state.title;
     el('groupCountSelect').value = String(state.groupCount);
@@ -586,10 +673,17 @@
       return String(memo.author || '익명').replace(/^\[[^\]]+\]\s*/, '');
     }
 
+    function publishedMemos() {
+      return state.memos.filter(function (m) { return !m.pending; });
+    }
+    function pendingMemos() {
+      return state.memos.filter(function (m) { return m.pending; });
+    }
     function filteredMemos() {
       var q = (state.search || '').trim().toLowerCase();
-      if (!q) return state.memos;
-      return state.memos.filter(function (m) {
+      var base = publishedMemos();
+      if (!q) return base;
+      return base.filter(function (m) {
         var parsed = parseMapTag(m.text);
         return (
           String(m.author || '').toLowerCase().indexOf(q) >= 0 ||
@@ -616,6 +710,7 @@
             '<div class="tp-card-btns">' +
               '<button type="button" class="tp-like-btn" data-like="' + esc(m.id) + '">♥ ' + (m.likes || 0) + '</button>' +
               '<button type="button" class="tp-del-btn" data-del="' + esc(m.id) + '">삭제</button>' +
+              ((m.did || m.src) ? '<button type="button" class="tp-del-btn" data-block="' + esc(m.id) + '" title="이 학생 기기에서 오는 메모를 더 받지 않습니다">차단</button>' : '') +
             '</div>' +
           '</div>' +
         '</article>'
@@ -630,6 +725,9 @@
           if (target) { target.likes = (target.likes || 0) + 1; persist(); renderBoard(); }
         });
       });
+      root.querySelectorAll('[data-block]').forEach(function (btn) {
+        btn.addEventListener('click', function () { blockMemoSender(btn.getAttribute('data-block')); });
+      });
       root.querySelectorAll('[data-del]').forEach(function (btn) {
         btn.addEventListener('click', function () {
           var id = btn.getAttribute('data-del');
@@ -642,6 +740,25 @@
           showToast('메모를 삭제했습니다.');
         });
       });
+    }
+
+    // 학생 기기 차단: 같은 기기(또는 같은 연결)에서 오는 메모를 이 보드에서 더 받지 않습니다
+    function blockMemoSender(id) {
+      var target = state.memos.find(function (x) { return x.id === id; });
+      if (!target) return;
+      var key = target.did || target.src;
+      if (!key) return;
+      if (!confirm('‘' + cleanAuthor(target) + '’ 학생 기기에서 오는 메모를 이 보드에서 더 받지 않을까요?\n이 메모와, 같은 기기에서 온 검토 대기 메모도 함께 지웁니다.')) return;
+      if (state.blocked.indexOf(key) < 0) state.blocked.push(key);
+      state.memos = state.memos.filter(function (x) {
+        if (x.id === id) return false;
+        if (x.pending && (x.did === key || x.src === key)) return false;
+        return true;
+      });
+      persist();
+      renderBoard();
+      if (el('pendingModal') && el('pendingModal').classList.contains('show')) renderPendingList();
+      showToast('이 기기를 차단했습니다. 차단 해제는 [내 보드함]에서 할 수 있어요.');
     }
 
     function renderMapPins(list) {
@@ -668,7 +785,8 @@
 
     function renderBoard() {
       var list = filteredMemos();
-      el('memoCountPill').textContent = '총 ' + state.memos.length + '개';
+      el('memoCountPill').textContent = '총 ' + publishedMemos().length + '개';
+      updateModerationUi();
 
       document.querySelectorAll('.tp-mode-btn').forEach(function (b) {
         b.classList.toggle('active', b.getAttribute('data-layout') === state.layout);
@@ -727,6 +845,14 @@
     // PeerJS 교사용 호스트 시작
     // 방 코드가 바뀌면 기존 QR·링크와 방이 달라지므로 교사에게 반드시 알림
     var roomCodeChangedMsg = '';
+    var hostPeer = null;
+    var hostConns = [];
+    function safeSend(conn, msg) {
+      try { if (conn && conn.open) conn.send(msg); } catch (e) {}
+    }
+    function broadcastStatus() {
+      hostConns.forEach(function (c) { safeSend(c, { type: 'status', closed: state.closed }); });
+    }
     function startPeerHost() {
       var badge = el('connStatusBadge');
       if (typeof window.Peer !== 'function') {
@@ -734,6 +860,7 @@
         return;
       }
       var peer = new window.Peer('tong-padlet-' + state.roomCode);
+      hostPeer = peer;
       peer.on('open', function () {
         if (roomCodeChangedMsg) {
           badge.textContent = roomCodeChangedMsg;
@@ -746,21 +873,43 @@
         }
       });
       peer.on('connection', function (conn) {
+        hostConns.push(conn);
+        conn.on('open', function () { safeSend(conn, { type: 'status', closed: state.closed }); });
+        conn.on('close', function () { hostConns = hostConns.filter(function (c) { return c !== conn; }); });
         conn.on('data', function (msg) {
-          if (msg && msg.type === 'memo_add' && msg.item) {
-            if (!state.memos.some(function (m) { return m.id === msg.item.id; })) {
-              state.memos.unshift(msg.item);
-              persist();
-              renderBoard();
-              showToast('새 메모 도착: ' + cleanAuthor(msg.item));
-            }
+          if (!msg || msg.type !== 'memo_add' || !msg.item) return;
+          var item = sanitizeMemo(msg.item);
+          if (!item) return;
+          item.src = String(conn.peer || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 80);
+          delete item.pending;
+          if ((item.did && state.blocked.indexOf(item.did) >= 0) || (item.src && state.blocked.indexOf(item.src) >= 0)) {
+            safeSend(conn, { type: 'rejected', reason: 'blocked' });
+            return;
           }
+          if (state.closed) {
+            safeSend(conn, { type: 'rejected', reason: 'closed' });
+            return;
+          }
+          var now = Date.now();
+          if (conn._lastMemoAt && now - conn._lastMemoAt < 2000) {
+            safeSend(conn, { type: 'rejected', reason: 'too_fast' });
+            return;
+          }
+          conn._lastMemoAt = now;
+          if (state.approval) item.pending = true;
+          if (!state.memos.some(function (m) { return m.id === item.id; })) {
+            state.memos.unshift(item);
+            persist();
+            renderBoard();
+            showToast((item.pending ? '검토 대기 메모 도착: ' : '새 메모 도착: ') + cleanAuthor(item));
+          }
+          safeSend(conn, { type: 'ack', id: item.id, pending: Boolean(item.pending) });
         });
       });
       peer.on('error', function (err) {
         if (err && err.type === 'unavailable-id') {
           var oldCode = state.roomCode;
-          state.roomCode = String(Math.floor(1000 + Math.random() * 9000));
+          state.roomCode = String(Math.floor(100000 + Math.random() * 900000));
           persist();
           roomCodeChangedMsg = '⚠ 방 코드가 ' + oldCode + ' → ' + state.roomCode + '로 바뀌었습니다. QR·링크를 다시 공유해 주세요.';
           startPeerHost();
@@ -782,22 +931,24 @@
         if (!res.ok) return;
         var data = await res.json();
         var rows = Array.isArray(data.memos) ? data.memos : (Array.isArray(data.rows) ? data.rows : []);
+        var changed = false;
         if (rows.length) {
           rows.forEach(function (r) {
             var id = r.id || ('s_' + (r.ts || r.timestamp || '') + '_' + String(r.text || '').slice(0, 12));
             if (!state.memos.some(function (m) { return m.id === id; })) {
-              state.memos.unshift({
+              var sm = sanitizeMemo({
                 id: id,
                 author: r.author || '익명',
                 color: r.color || '#fef3c7',
                 text: r.text || '',
                 likes: Number(r.likes) || 0,
-                ts: r.ts || Date.now()
+                ts: Number(r.ts) || Date.parse(r.ts || r.timestamp || '') || Date.now(),
+                pending: state.approval
               });
+              if (sm) { state.memos.unshift(sm); changed = true; }
             }
           });
-          persist();
-          renderBoard();
+          if (changed) { persist(); renderBoard(); }
         }
         if (!silent) showToast('시트에서 최신 메모를 불러왔습니다.');
       } catch (e) {}
@@ -815,6 +966,8 @@
     // ==================== 구글 로그인 & 직접 구글 시트 저장/불러오기/새 시트 ====================
     var GOOGLE_CLIENT_ID = '700015728284-ltijch3i38nttuvhejqj0hhnag8vonj0.apps.googleusercontent.com';
     var googleToken = '';
+    var googleTokenExpiresAt = 0;
+    var autoBackupTimer = null;
     var googleUser = null;
     try { googleUser = JSON.parse(localStorage.getItem('tong_padlet_guser_v1') || 'null'); } catch (e) {}
     var tokenClient = null;
@@ -841,6 +994,37 @@
     }
     updateGoogleUi();
 
+    // 자동 백업: 구글 로그인 + 연결된 시트가 있으면 보드가 바뀐 뒤 15초 후 시트에 자동 저장
+    function scheduleAutoBackup() {
+      clearTimeout(autoBackupTimer);
+      if (!googleToken || !state.sheetId) return;
+      autoBackupTimer = setTimeout(function () { saveBoardToGoogleSheet(true); }, 15000);
+    }
+    function updateBackupBadge() {
+      var b = el('backupBadge');
+      if (!b) return;
+      var live = Boolean(googleToken) && Boolean(state.sheetId) && !(googleTokenExpiresAt && Date.now() > googleTokenExpiresAt);
+      var count = state.memos.filter(function (m) { return !m.pending; }).length;
+      var when = state.lastBackupAt ? new Date(state.lastBackupAt).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+      b.classList.remove('is-warn', 'is-ok');
+      if (live) {
+        b.textContent = '시트 자동 저장 켜짐' + (when ? ' · ' + when : '');
+        b.classList.add('is-ok');
+        b.title = '보드가 바뀌면 15초 뒤 연결된 구글 시트에 자동으로 저장합니다.';
+      } else if (count && !state.lastBackupAt) {
+        b.textContent = '백업 안 됨';
+        b.classList.add('is-warn');
+        b.title = '보드는 이 기기에만 저장되어 있습니다. 눌러서 구글 시트에 저장하세요. (앱을 지우거나 사이트 데이터를 지우면 사라집니다)';
+      } else if (state.lastBackupAt) {
+        b.textContent = '마지막 백업 ' + when;
+        b.title = '눌러서 구글 시트에 다시 저장합니다. 구글 로그인 중에는 자동으로 저장됩니다.';
+      } else {
+        b.style.display = 'none';
+        return;
+      }
+      b.style.display = 'inline-flex';
+    }
+
     function requestGoogleToken(onSuccess) {
       if (!window.google || !window.google.accounts || !window.google.accounts.oauth2) {
         showToast('구글 로그인 라이브러리를 불러오는 중입니다. 잠시 후 다시 눌러 주세요.');
@@ -849,13 +1033,15 @@
       if (!tokenClient) {
         tokenClient = window.google.accounts.oauth2.initTokenClient({
           client_id: GOOGLE_CLIENT_ID,
-          scope: 'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email',
+          // 메모통이 만든 시트에만 접근하는 권한(drive.file). 내 다른 파일·시트에는 접근하지 않습니다.
+          scope: 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email',
           callback: async function (resp) {
             if (!resp || resp.error || !resp.access_token) {
               showToast('구글 로그인이 취소되었거나 도메인 승인 설정이 필요합니다.');
               return;
             }
             googleToken = resp.access_token;
+            googleTokenExpiresAt = Date.now() + ((Number(resp.expires_in) || 3600) - 60) * 1000;
             try {
               var uRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
                 headers: { Authorization: 'Bearer ' + googleToken }
@@ -866,6 +1052,7 @@
               }
             } catch (e) {}
             updateGoogleUi();
+            updateBackupBadge();
             showToast('구글 계정으로 로그인되었습니다.');
             if (typeof tokenClient._afterAuth === 'function') {
               var fn = tokenClient._afterAuth;
@@ -876,11 +1063,11 @@
         });
       }
       tokenClient._afterAuth = onSuccess || null;
-      tokenClient.requestAccessToken({ prompt: googleToken ? '' : 'consent' });
+      tokenClient.requestAccessToken({ prompt: hasLiveToken() ? '' : 'consent' });
     }
 
     async function createGoogleSheetForBoard() {
-      if (!googleToken) {
+      if (!hasLiveToken()) {
         requestGoogleToken(createGoogleSheetForBoard);
         return;
       }
@@ -890,7 +1077,7 @@
           method: 'POST',
           headers: { Authorization: 'Bearer ' + googleToken, 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            properties: { title: '[T-ong 메모보드] ' + (state.title || '수업 메모보드') },
+            properties: { title: '[메모통] ' + (state.title || '수업 메모보드') },
             sheets: [{ properties: { title: '메모보드' } }]
           })
         });
@@ -905,42 +1092,62 @@
       }
     }
 
-    async function saveBoardToGoogleSheet() {
+    function hasLiveToken() {
+      if (googleToken && googleTokenExpiresAt && Date.now() > googleTokenExpiresAt) googleToken = '';
+      return Boolean(googleToken);
+    }
+    function sheetErrorMsg(e, fallback) {
+      var msg = String((e && e.message) || '');
+      if (/HTTP (403|404)/.test(msg)) return '이 시트에 접근할 수 없습니다. [연동 · 설정]에서 [새 구글 시트 만들기]를 눌러 새 시트를 연결해 주세요.';
+      if (/HTTP 401/.test(msg)) { googleToken = ''; updateBackupBadge(); return '구글 로그인이 만료되었습니다. 다시 로그인해 주세요.'; }
+      return fallback;
+    }
+
+    async function saveBoardToGoogleSheet(silent) {
+      silent = silent === true;
       // 1) 구글 로그인 직접 시트 저장 우선
-      if (googleToken) {
+      if (hasLiveToken()) {
         if (!state.sheetId) {
+          if (silent) return;
           await createGoogleSheetForBoard();
           return;
         }
         var values = [['ID', '작성자', '모둠', '색상', '내용', '좋아요', '시각']];
-        state.memos.forEach(function (m) {
+        publishedMemos().forEach(function (m) {
           values.push([
             m.id || '', m.author || '익명', m.group || '공통', m.color || '#fef3c7',
             m.text || '', String(m.likes || 0), m.ts ? new Date(m.ts).toISOString() : ''
           ]);
         });
         try {
-          await fetch('https://sheets.googleapis.com/v4/spreadsheets/' + state.sheetId + '/values/A1:G1000:clear', {
+          var clr = await fetch('https://sheets.googleapis.com/v4/spreadsheets/' + state.sheetId + '/values/A1:G5000:clear', {
             method: 'POST',
             headers: { Authorization: 'Bearer ' + googleToken }
           });
+          if (!clr.ok) throw new Error('HTTP ' + clr.status);
           var res = await fetch('https://sheets.googleapis.com/v4/spreadsheets/' + state.sheetId + '/values/A1:G' + values.length + '?valueInputOption=RAW', {
             method: 'PUT',
             headers: { Authorization: 'Bearer ' + googleToken, 'Content-Type': 'application/json' },
             body: JSON.stringify({ values: values })
           });
           if (!res.ok) throw new Error('HTTP ' + res.status);
-          showToast('구글 시트에 메모 ' + state.memos.length + '건을 저장했습니다.');
+          state.lastBackupAt = Date.now();
+          persist(true);
+          if (!silent) showToast('구글 시트에 메모 ' + (values.length - 1) + '건을 저장했습니다.');
         } catch (e) {
-          showToast('구글 시트 저장 오류: 다시 로그인 후 시도해 주세요.');
+          var em = sheetErrorMsg(e, '구글 시트 저장 오류: 다시 로그인 후 시도해 주세요.');
+          if (!silent) showToast(em);
+          updateBackupBadge();
         }
         return;
       }
+      if (silent) return;
       // 2) Apps Script 웹앱 URL이 연결되어 있으면 해당 시트로 전송
       if (state.apiUrl) {
         showToast('연결된 Apps Script 웹앱 시트에 동기화 중...');
-        for (var i = 0; i < state.memos.length; i++) {
-          var m = state.memos[i];
+        var pubList = publishedMemos();
+        for (var i = 0; i < pubList.length; i++) {
+          var m = pubList[i];
           try {
             await fetch(state.apiUrl, {
               method: 'POST',
@@ -953,20 +1160,20 @@
         return;
       }
       // 3) 미연결 시 구글 로그인 유도
-      requestGoogleToken(saveBoardToGoogleSheet);
+      requestGoogleToken(function () { saveBoardToGoogleSheet(false); });
     }
 
     async function loadBoardFromGoogleSheet() {
-      if (googleToken && state.sheetId) {
+      if (hasLiveToken() && state.sheetId) {
         try {
-          var res = await fetch('https://sheets.googleapis.com/v4/spreadsheets/' + state.sheetId + '/values/A2:G1000', {
+          var res = await fetch('https://sheets.googleapis.com/v4/spreadsheets/' + state.sheetId + '/values/A2:G5000', {
             headers: { Authorization: 'Bearer ' + googleToken }
           });
           if (!res.ok) throw new Error('HTTP ' + res.status);
           var data = await res.json();
           var rows = Array.isArray(data.values) ? data.values : [];
           if (!rows.length) { showToast('시트에 저장된 메모가 없습니다.'); return; }
-          state.memos = rows.map(function (r) {
+          var loaded = sanitizeMemoList(rows.map(function (r) {
             return {
               id: r[0] || uid(),
               author: r[1] || '익명',
@@ -976,12 +1183,13 @@
               likes: Number(r[5]) || 0,
               ts: r[6] ? Date.parse(r[6]) || Date.now() : Date.now()
             };
-          });
-          persist();
+          }));
+          state.memos = loaded.concat(pendingMemos()); // 검토 대기 메모는 그대로 둡니다
+          persist(true);
           renderBoard();
-          showToast('구글 시트에서 메모 ' + state.memos.length + '건을 불러왔습니다.');
+          showToast('구글 시트에서 메모 ' + loaded.length + '건을 불러왔습니다.');
         } catch (e) {
-          showToast('구글 시트 불러오기 실패: 다시 로그인 후 시도해 주세요.');
+          showToast(sheetErrorMsg(e, '구글 시트 불러오기 실패: 다시 로그인 후 시도해 주세요.'));
         }
         return;
       }
@@ -997,8 +1205,8 @@
 
     if (el('googleLoginBtn')) el('googleLoginBtn').addEventListener('click', function () { requestGoogleToken(); });
     if (el('settingsGoogleLoginBtn')) el('settingsGoogleLoginBtn').addEventListener('click', function () { requestGoogleToken(); });
-    if (el('createNewGoogleSheetBtn')) el('createNewGoogleSheetBtn').addEventListener('click', createGoogleSheetForBoard);
-    if (el('sheetSaveBtn')) el('sheetSaveBtn').addEventListener('click', saveBoardToGoogleSheet);
+    if (el('createNewGoogleSheetBtn')) el('createNewGoogleSheetBtn').addEventListener('click', function () { createGoogleSheetForBoard(); });
+    if (el('sheetSaveBtn')) el('sheetSaveBtn').addEventListener('click', function () { saveBoardToGoogleSheet(false); });
     if (el('sheetLoadBtn')) el('sheetLoadBtn').addEventListener('click', loadBoardFromGoogleSheet);
     if (el('quickNewBoardBtn')) {
       el('quickNewBoardBtn').addEventListener('click', function () {
@@ -1124,12 +1332,14 @@
           title: state.title,
           layout: state.layout,
           groupCount: state.groupCount,
-          memos: state.memos
+          memos: publishedMemos()
         }, null, 2);
         var a = document.createElement('a');
         a.href = URL.createObjectURL(new Blob([json], { type: 'application/json;charset=utf-8;' }));
-        a.download = (state.title || 'tong-padlet') + '-백업.json';
+        a.download = (state.title || '메모통') + '-백업.json';
         a.click();
+        state.lastBackupAt = Date.now();
+        persist(true);
         showToast('현재 보드를 JSON 백업 파일로 저장했습니다.');
       });
     }
@@ -1145,7 +1355,7 @@
             state.title = parsed.title || state.title;
             state.layout = parsed.layout || state.layout;
             state.groupCount = parsed.groupCount || state.groupCount;
-            state.memos = parsed.memos;
+            state.memos = sanitizeMemoList(parsed.memos);
             el('boardTitleInput').value = state.title;
             el('groupCountSelect').value = String(state.groupCount);
             persist();
@@ -1153,7 +1363,7 @@
             closeModal('boardsModal');
             showToast('백업 파일에서 메모 ' + state.memos.length + '건을 복구했습니다.');
           } catch (e) {
-            showToast('올바른 T-ong 패들렛 백업(.json) 파일이 아닙니다.');
+            showToast('올바른 메모통 백업(.json) 파일이 아닙니다.');
           }
         };
         fr.readAsText(f);
@@ -1323,7 +1533,7 @@
 
     // A4 PDF 보고서 출력
     el('exportPdfBtn').addEventListener('click', function () {
-      var list = state.memos;
+      var list = publishedMemos();
       var now = new Date().toLocaleString('ko-KR');
       var modeLabel = state.layout === 'map' ? '지도 보드' : (state.layout === 'columns' ? '모둠 칼럼' : '담벼락');
       var rep = el('printReport');
@@ -1353,9 +1563,10 @@
 
     // CSV 저장
     el('exportCsvBtn').addEventListener('click', function () {
-      if (!state.memos.length) { showToast('내보낼 메모가 없습니다.'); return; }
+      var pubList = publishedMemos();
+      if (!pubList.length) { showToast('내보낼 메모가 없습니다.'); return; }
       var rows = [['작성자', '모둠', '내용', '지도위치', '좋아요', '시각']];
-      state.memos.forEach(function (m) {
+      pubList.forEach(function (m) {
         var p = parseMapTag(m.text);
         rows.push([
           cleanAuthor(m), extractGroup(m), p.cleanText, p.place,
@@ -1368,7 +1579,7 @@
       var blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
       var a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = (state.title || 'tong-padlet') + '.csv';
+      a.download = (state.title || '메모통') + '.csv';
       a.click();
     });
 
@@ -1402,6 +1613,119 @@
       if (state.apiUrl) syncFromSheet(false);
       else showToast('현재 실시간 P2P 방(' + state.roomCode + ')이 자동 동기화 중입니다.');
     });
+
+    // ==================== 학생 메모 관리: 승인 후 게시 · 참여 닫기 · 검토 대기 · 차단 해제 ====================
+    function updateModerationUi() {
+      var ab = el('approvalToggleBtn');
+      var cb = el('closeJoinBtn');
+      var pb = el('openPendingBtn');
+      var pc = pendingMemos().length;
+      if (ab) {
+        ab.textContent = state.approval ? '승인 후 게시: 켬' : '승인 후 게시: 끔';
+        ab.classList.toggle('is-on', state.approval);
+        ab.setAttribute('aria-pressed', state.approval ? 'true' : 'false');
+      }
+      if (cb) {
+        cb.textContent = state.closed ? '참여 다시 열기' : '참여 닫기';
+        cb.classList.toggle('is-on', state.closed);
+        cb.setAttribute('aria-pressed', state.closed ? 'true' : 'false');
+      }
+      if (pb) {
+        pb.textContent = '검토 대기 ' + pc;
+        pb.style.display = (state.approval || pc) ? 'inline-flex' : 'none';
+        pb.classList.toggle('has-items', pc > 0);
+      }
+    }
+    function renderPendingList() {
+      var wrap = el('pendingList');
+      if (!wrap) return;
+      var list = pendingMemos();
+      el('approveAllBtn').disabled = !list.length;
+      if (!list.length) {
+        wrap.innerHTML = '<div class="tp-empty" style="padding:20px;">검토를 기다리는 메모가 없습니다.</div>';
+      } else {
+        wrap.innerHTML = list.map(function (m) {
+          var p = parseMapTag(m.text);
+          return (
+            '<div class="tp-pending-row" style="border-left-color:' + esc(m.color) + '">' +
+              '<div class="tp-pending-txt"><b>' + esc(cleanAuthor(m)) + '</b>' +
+                (extractGroup(m) !== '공통' ? ' <small>' + esc(extractGroup(m)) + '</small>' : '') +
+                '<p>' + esc(p.cleanText) + '</p>' + (p.place ? '<small>위치: ' + esc(p.place) + '</small>' : '') +
+              '</div>' +
+              '<div class="tp-pending-btns">' +
+                '<button type="button" class="tp-btn tp-btn-xs tp-btn-primary" data-approve="' + esc(m.id) + '">승인</button>' +
+                '<button type="button" class="tp-btn tp-btn-xs" data-reject="' + esc(m.id) + '">지우기</button>' +
+                ((m.did || m.src) ? '<button type="button" class="tp-btn tp-btn-xs tp-btn-danger-outline" data-block="' + esc(m.id) + '">차단</button>' : '') +
+              '</div>' +
+            '</div>'
+          );
+        }).join('');
+      }
+      wrap.querySelectorAll('[data-approve]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          var t = state.memos.find(function (x) { return x.id === b.getAttribute('data-approve'); });
+          if (t) { delete t.pending; persist(); renderBoard(); renderPendingList(); }
+        });
+      });
+      wrap.querySelectorAll('[data-reject]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          var id = b.getAttribute('data-reject');
+          state.memos = state.memos.filter(function (x) { return x.id !== id; });
+          persist(); renderBoard(); renderPendingList();
+        });
+      });
+      wrap.querySelectorAll('[data-block]').forEach(function (b) {
+        b.addEventListener('click', function () { blockMemoSender(b.getAttribute('data-block')); });
+      });
+    }
+    function renderBlockedInfo() {
+      var box = el('blockedInfo');
+      if (!box) return;
+      if (!state.blocked.length) { box.style.display = 'none'; return; }
+      box.style.display = 'flex';
+      el('blockedCountText').textContent = '이 보드에서 차단한 학생 기기 ' + state.blocked.length + '대';
+    }
+    if (el('approvalToggleBtn')) {
+      el('approvalToggleBtn').addEventListener('click', function () {
+        state.approval = !state.approval;
+        persist(true);
+        renderBoard();
+        showToast(state.approval ? '이제 학생 메모는 선생님이 승인한 뒤 보드에 올라갑니다.' : '학생 메모가 바로 보드에 올라갑니다.');
+      });
+    }
+    if (el('closeJoinBtn')) {
+      el('closeJoinBtn').addEventListener('click', function () {
+        state.closed = !state.closed;
+        broadcastStatus();
+        renderBoard();
+        showToast(state.closed ? '학생 메모 받기를 닫았습니다.' : '학생 메모 받기를 다시 열었습니다.');
+      });
+    }
+    if (el('openPendingBtn')) {
+      el('openPendingBtn').addEventListener('click', function () { renderPendingList(); openModal('pendingModal'); });
+    }
+    if (el('approveAllBtn')) {
+      el('approveAllBtn').addEventListener('click', function () {
+        state.memos.forEach(function (m) { delete m.pending; });
+        persist(); renderBoard(); renderPendingList();
+        showToast('검토 대기 메모를 모두 올렸습니다.');
+      });
+    }
+    if (el('unblockAllBtn')) {
+      el('unblockAllBtn').addEventListener('click', function () {
+        if (!confirm('이 보드에서 차단한 학생 기기를 모두 풀까요?')) return;
+        state.blocked = [];
+        persist(true);
+        renderBlockedInfo();
+        showToast('차단을 모두 풀었습니다.');
+      });
+    }
+    if (el('backupBadge')) {
+      el('backupBadge').addEventListener('click', function () { saveBoardToGoogleSheet(false); });
+    }
+    if (el('openBoardsBtn')) el('openBoardsBtn').addEventListener('click', renderBlockedInfo);
+    setInterval(updateBackupBadge, 60000);
+    updateBackupBadge();
 
     renderBoard();
   }

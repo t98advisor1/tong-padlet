@@ -3,18 +3,24 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>T-ong 패들렛 | 실시간 수업 메모보드 · 지도 보드</title>
+  <title>메모통 | 실시간 수업 메모보드 · 지도 보드</title>
+  <meta name="theme-color" content="#4f46e5">
+  <meta name="description" content="선생님이 방 코드나 QR로 학생 메모를 실시간으로 모으는 수업용 메모보드와 지도 보드">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icons/favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
   <link rel="stylesheet" href="./style.css">
   <script src="./qr-lib.js"></script>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
-  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" defer></script>
+  <script src="./vendor/peerjs.min.js" defer></script>
 </head>
 <body>
-  <!-- ===================== 교사용 전체화면 패들렛 보드 ===================== -->
+  <!-- ===================== 교사용 전체화면 메모통 보드 ===================== -->
   <div id="teacherView" class="tp-app">
     <header class="tp-header no-print">
       <div class="tp-brand">
-        <span class="tp-logo">P</span>
+        <span class="tp-logo" aria-hidden="true">메</span>
         <div class="tp-brand-txt">
           <input type="text" id="boardTitleInput" class="tp-title-input" value="오늘의 수업 메모보드" aria-label="보드 제목">
           <span class="tp-conn-badge" id="connStatusBadge">실시간 방 준비 중...</span>
@@ -34,7 +40,7 @@
         <button type="button" class="tp-btn tp-btn-qr" id="openQrBtn">QR 학생 참여</button>
         <button type="button" class="tp-btn tp-btn-pdf" id="exportPdfBtn" title="현재 보드 결과를 A4 PDF 보고서로 출력/저장">PDF 출력</button>
         <button type="button" class="tp-btn tp-btn-ghost" id="openSettingsBtn">연동 · 설정</button>
-        <a href="https://t98advisor1.github.io/tong-menti/" target="_blank" rel="noopener noreferrer" class="tp-btn tp-btn-accent">멘티미터 ↗</a>
+        <a href="https://t98advisor1.github.io/tong-menti/" target="_blank" rel="noopener noreferrer" class="tp-btn tp-btn-accent">실시간 설문 ↗</a>
         <a href="https://t-ong.vercel.app/" target="_blank" rel="noopener noreferrer" class="tp-btn tp-btn-ghost">T-ong ↗</a>
       </div>
     </header>
@@ -59,6 +65,10 @@
         <input type="search" id="searchInput" class="tp-search" placeholder="메모·작성자·장소 검색...">
       </div>
       <div class="tp-sub-right">
+        <button type="button" class="tp-btn tp-btn-xs tp-mod-btn" id="approvalToggleBtn" aria-pressed="false" title="켜면 학생 메모가 선생님 승인 뒤에 보드에 올라갑니다">승인 후 게시: 끔</button>
+        <button type="button" class="tp-btn tp-btn-xs tp-mod-btn" id="closeJoinBtn" aria-pressed="false" title="학생 메모 받기를 잠시 멈춥니다">참여 닫기</button>
+        <button type="button" class="tp-btn tp-btn-xs tp-pending-btn" id="openPendingBtn" style="display:none;">검토 대기 0</button>
+        <button type="button" class="tp-backup-badge" id="backupBadge" style="display:none;"></button>
         <span class="tp-count-pill" id="memoCountPill">총 0개</span>
         <button type="button" class="tp-btn tp-btn-xs" id="refreshBtn" title="시트에서 최신 메모 불러오기">새로고침</button>
         <button type="button" class="tp-btn tp-btn-xs" id="exportCsvBtn">CSV 저장</button>
@@ -105,7 +115,7 @@
   <div id="studentView" class="tp-stu-app" style="display:none;">
     <div class="tp-stu-card">
       <div class="tp-stu-head">
-        <span class="tp-stu-kicker">T-ong 실시간 수업 메모보드 · 학생 참여</span>
+        <span class="tp-stu-kicker">메모통 실시간 수업 메모보드 · 학생 참여</span>
         <h1 id="stuBoardTitle">수업 메모보드</h1>
         <p id="stuStatusSub" class="tp-stu-sub">실시간 보드에 연결 중입니다...</p>
         <button type="button" class="tp-btn tp-btn-primary tp-btn-full" id="stuRetryBtn" style="display:none;margin-top:8px;">다시 연결하기</button>
@@ -147,12 +157,13 @@
 
         <div class="tp-field">
           <label for="stuMemoInput">메모 내용 (텍스트 답변 · 웹 링크 공유 전용)</label>
-          <textarea id="stuMemoInput" class="tp-input tp-textarea" rows="4" placeholder="생각, 답변, 웹 링크(https://... 입력 후 스페이스바)를 적어 올리세요. (사진·파일 업로드는 지원하지 않습니다)"></textarea>
+          <textarea id="stuMemoInput" class="tp-input tp-textarea" rows="4" maxlength="1000" placeholder="생각, 답변, 웹 링크(https://... 입력 후 스페이스바)를 적어 올리세요. (사진·파일 업로드는 지원하지 않습니다)"></textarea>
           <div id="stuLinkPreview" class="tp-link-preview" style="display:none;"></div>
         </div>
 
         <button type="button" class="tp-btn tp-btn-primary tp-btn-full" id="stuSubmitBtn">보드에 올리기</button>
         <div id="stuFeedback" class="tp-feedback" style="display:none;"></div>
+        <p class="tp-stu-notice">이름과 메모는 선생님 보드에 보입니다. 친구를 놀리거나 개인정보(전화번호·주소)를 적지 마세요. <a href="./privacy.html" target="_blank" rel="noopener">개인정보처리방침</a></p>
       </div>
 
       <div class="tp-stu-history">
@@ -197,7 +208,7 @@
         </div>
         <div class="tp-field">
           <label for="compText">메모 내용 (텍스트 · 링크 자동 하이퍼링크 지원)</label>
-          <textarea id="compText" class="tp-input tp-textarea" rows="4" placeholder="수업 질문, 안내 문구 또는 링크(https://... 입력 후 스페이스바)를 입력하세요. (이미지·파일 업로드 미지원)"></textarea>
+          <textarea id="compText" class="tp-input tp-textarea" rows="4" maxlength="1000" placeholder="수업 질문, 안내 문구 또는 링크(https://... 입력 후 스페이스바)를 입력하세요. (이미지·파일 업로드 미지원)"></textarea>
           <div id="compLinkPreview" class="tp-link-preview" style="display:none;"></div>
         </div>
       </div>
@@ -263,11 +274,12 @@
         </div>
         <div class="tp-field">
           <label for="kakaoKeyInput">카카오맵 JavaScript 키 (선택 · 미입력 시 무료 지도 자동 사용)</label>
-          <input type="text" id="kakaoKeyInput" class="tp-input" placeholder="카카오 개발자 콘솔의 JavaScript 키 (Web 도메인에 https://t98advisor1.github.io 등록)">
+          <input type="text" id="kakaoKeyInput" class="tp-input" placeholder="카카오 개발자 콘솔의 JavaScript 키 (Web 도메인에 https://memotong.vercel.app 등록)">
           <small class="tp-help">키는 이 브라우저에만 저장되며, 미입력 시 OpenStreetMap 무료 지도로 즉시 동작합니다.</small>
         </div>
       </div>
       <div class="tp-modal-foot">
+        <a href="./privacy.html" target="_blank" rel="noopener" class="tp-btn tp-btn-ghost">개인정보처리방침</a>
         <button type="button" class="tp-btn tp-btn-ghost" id="openKakaoManualFromSettingsBtn">카카오맵 API 발급 매뉴얼</button>
         <button type="button" class="tp-btn tp-btn-ghost" data-close="settingsModal">닫기</button>
         <button type="button" class="tp-btn tp-btn-primary" id="saveSettingsBtn">설정 저장</button>
@@ -294,6 +306,10 @@
           </div>
         </div>
         <div id="boardsListWrap" class="tp-boards-list"></div>
+        <div id="blockedInfo" class="tp-blocked-info" style="display:none;">
+          <span id="blockedCountText">이 보드에서 차단한 학생 기기 0대</span>
+          <button type="button" class="tp-btn tp-btn-xs" id="unblockAllBtn">차단 모두 풀기</button>
+        </div>
         <div class="tp-boards-backup-bar">
           <span>다른 PC로 옮기거나 영구 보관하려면 파일로 백업하세요:</span>
           <div class="tp-boards-top-btns">
@@ -313,7 +329,7 @@
     <div class="tp-modal-card tp-modal-fullscreen">
       <div class="tp-modal-head tp-manual-topbar">
         <div>
-          <span class="tp-manual-kicker">T-ong 패들렛(메모보드) 전체화면 상세 매뉴얼</span>
+          <span class="tp-manual-kicker">메모통(수업 메모보드) 전체화면 상세 매뉴얼</span>
           <h3>카카오맵 API 연동 · 닫은 보드 복구 · 새 창 사용법 · 로컬 저장 원리</h3>
         </div>
         <button type="button" class="tp-btn tp-btn-primary" data-close="manualModal">설명서 닫기 ✕</button>
@@ -333,7 +349,7 @@
           <p class="tp-manual-lead">카카오맵 키를 등록하지 않아도 <b>OpenStreetMap 무료 지도</b>로 바로 수업할 수 있습니다. 한국 주소·학교·지명 검색이 더 정확한 <b>카카오맵</b>을 쓰시려면 아래 5단계를 1회만 진행하세요.</p>
           <ol class="tp-big-list">
             <li><b>카카오 개발자 사이트 접속</b>: <a href="https://developers.kakao.com" target="_blank" rel="noopener noreferrer" style="color:#2563eb;font-weight:800;">developers.kakao.com ↗</a>에 접속해 본인 카카오 계정으로 로그인합니다.</li>
-            <li><b>애플리케이션 만들기</b>: 상단 <b>[내 애플리케이션] → [애플리케이션 추가하기]</b>를 눌러 앱 이름(예: <code>T-ong 메모보드</code>)과 사업자명(예: <code>개인</code> 또는 <code>학교명</code>)을 입력해 생성합니다.</li>
+            <li><b>애플리케이션 만들기</b>: 상단 <b>[내 애플리케이션] → [애플리케이션 추가하기]</b>를 눌러 앱 이름(예: <code>메모통</code>)과 사업자명(예: <code>개인</code> 또는 <code>학교명</code>)을 입력해 생성합니다.</li>
             <li><b>JavaScript 키 복사</b>: 생성된 앱의 <b>[앱 설정 → 앱 키]</b> 화면에서 반드시 <b>JavaScript 키</b>를 복사합니다. (REST API 키나 네이티브 앱 키가 아닙니다.)</li>
             <li><b>Web 도메인 등록 &amp; 카카오맵 활성화 (필수)</b>:
               <br>· <b>[앱 설정 → 플랫폼 → Web 플랫폼 등록]</b>에 사용 중인 메모보드 주소를 모두 등록합니다.
@@ -403,12 +419,32 @@
           <div class="tp-msec-badge">STEP 4 · 활용 범위(텍스트·링크 전용) · PDF 출력 · 구글 시트 연동</div>
           <h4>텍스트·링크 중심 활용 안내 및 PDF 출력 · 구글 시트 동기화</h4>
           <ul class="tp-big-list">
-            <li><b>사진·파일 업로드 미지원 (패들렛 권장)</b>: 이 보드는 빠르고 가벼운 수업 진행과 원활한 구글 시트 동기화를 위해 <b>이미지·파일 업로드를 지원하지 않습니다</b>. 사진·동영상·파일 제출이 필요한 활동은 <b>패들렛(Padlet)</b>을 이용해 주시고, 여기는 <b>간단한 학생 아이디어, 짧은 답변, 참고 링크(URL) 수집</b>에 활용해 주세요.</li>
+            <li><b>사진·파일 업로드 미지원</b>: 이 보드는 빠르고 가벼운 수업 진행과 원활한 구글 시트 동기화를 위해 <b>이미지·파일 업로드를 지원하지 않습니다</b>. 사진·동영상·파일 제출이 필요한 활동은 다른 제출 도구를 이용해 주시고, 여기는 <b>간단한 학생 아이디어, 짧은 답변, 참고 링크(URL) 수집</b>에 활용해 주세요.</li>
             <li><b>웹 링크 자동 하이퍼링크 활성화</b>: 메모에 <code>https://...</code> 또는 <code>www....</code> 주소를 입력하고 <b>스페이스바(한 칸 띄우기)</b>나 엔터를 누르면 작성창 아래에 클릭 가능한 링크가 즉시 활성화되며, 보드에 올라간 뒤에도 클릭 한 번으로 바로 새 탭에서 접속할 수 있습니다.</li>
             <li><b>A4 PDF 출력</b>: 상단 빨간색 <b>[PDF 출력]</b> 버튼을 누르면 현재 보드의 모든 메모·작성자·좋아요·지도 위치가 한글 깨짐 없는 A4 2단 카드 보고서로 출력/PDF 저장됩니다.</li>
-            <li><b>구글 시트 연동 (선택)</b>: 상단 <b>[G 구글 로그인]</b> 후 <b>[시트 저장 / 불러오기]</b>를 쓰거나, T-ong 교무수첩의 Google Apps Script 웹앱 URL(<code>.../exec</code>)을 <b>[연동 · 설정]</b>에 입력해 영구 동기화할 수 있습니다.</li>
+            <li><b>구글 시트 연동 (선택)</b>: 상단 <b>[G 구글 로그인]</b> 후 <b>[시트 저장 / 불러오기]</b>를 쓰거나, T-ong 교무수첩의 Google Apps Script 웹앱 URL(<code>.../exec</code>)을 <b>[연동 · 설정]</b>에 입력해 영구 동기화할 수 있습니다. 구글 로그인 중이고 시트가 연결되어 있으면 보드가 바뀔 때마다 <b>자동으로 시트에 저장</b>됩니다. 메모통은 메모통이 만든 시트에만 접근합니다.</li>
+            <li><b>학생 메모 관리</b>: <b>[승인 후 게시]</b>를 켜면 학생 메모가 <b>[검토 대기]</b>에 먼저 모이고, 선생님이 승인한 메모만 보드에 올라갑니다. <b>[참여 닫기]</b>로 메모 받기를 잠시 멈출 수 있고, 메모의 <b>[차단]</b>을 누르면 그 학생 기기에서 오는 메모를 더 받지 않습니다. 차단은 [내 보드함]에서 풀 수 있습니다.</li>
+            <li><b>개인정보</b>: 메모통이 어떤 정보를 어디에 저장하는지는 <a href="./privacy.html" target="_blank" rel="noopener" style="color:#2563eb;font-weight:800;">개인정보처리방침</a>에서 볼 수 있습니다.</li>
           </ul>
         </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== 모달: 검토 대기 메모 (승인 후 게시) ===================== -->
+  <div class="tp-modal" id="pendingModal">
+    <div class="tp-modal-card">
+      <div class="tp-modal-head">
+        <h3>검토 대기 메모</h3>
+        <button type="button" class="tp-close" data-close="pendingModal">&times;</button>
+      </div>
+      <div class="tp-modal-body">
+        <p class="tp-help" style="margin-top:0;">승인한 메모만 보드에 보입니다. 지운 메모는 되돌릴 수 없습니다.</p>
+        <div id="pendingList" class="tp-pending-list"></div>
+      </div>
+      <div class="tp-modal-foot">
+        <button type="button" class="tp-btn tp-btn-ghost" data-close="pendingModal">닫기</button>
+        <button type="button" class="tp-btn tp-btn-primary" id="approveAllBtn">모두 승인</button>
       </div>
     </div>
   </div>

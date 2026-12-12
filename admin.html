@@ -153,7 +153,7 @@
       <span class="gate-badge">초대된 10인 관리자 전용</span>
       <h1>메모통 관리자 파일 보드</h1>
       <p>이미지·PDF·PPTX·한글·문서 등 모든 파일 업로드를 지원하는<br>Cloudflare R2 초고속 전용 공간입니다.</p>
-      <input type="password" id="pinInput" class="gate-input" placeholder="••••" autocomplete="off">
+      <input type="password" id="pinInput" class="gate-input" placeholder="관리자 비밀번호" autocomplete="off">
       <div id="gateErr" class="gate-err">비밀번호가 일치하지 않습니다.</div>
       <button type="button" id="unlockBtn" class="gate-btn">관리자 보드 입장</button>
       <div class="gate-sub">일반 학생/수업용 메모보드는 <a href="./index.html">여기로 이동 ↗</a></div>
@@ -238,7 +238,7 @@
         <table class="env-table">
           <thead><tr><th>환경변수 이름</th><th>입력 값</th><th>비고</th></tr></thead>
           <tbody>
-            <tr><td><code>ADMIN_MEMO_PIN</code></td><td>원하는 관리자 비밀번호 (예: <code>7777</code> 또는 영숫자)</td><td>초대할 10명에게만 공유</td></tr>
+            <tr><td><code>ADMIN_MEMO_PIN</code></td><td>관리자 비밀번호 (<b>8자 이상</b>, 영문·숫자 섞어서)</td><td>필수. 없으면 보드가 잠깁니다. 초대할 사람에게만 공유</td></tr>
             <tr><td><code>R2_ACCOUNT_ID</code></td><td>Cloudflare Account ID</td><td>필수</td></tr>
             <tr><td><code>R2_ACCESS_KEY_ID</code></td><td>R2 API Access Key ID</td><td>필수</td></tr>
             <tr><td><code>R2_SECRET_ACCESS_KEY</code></td><td>R2 API Secret Access Key</td><td>필수</td></tr>
@@ -270,13 +270,9 @@
     var CUSTOM_API_KEY = 'tong_padlet_admin_api_base_v1';
 
     function resolveApiBase() {
+      // 주소(?api=)로 서버를 바꾸는 기능은 없앴습니다. 남이 보낸 링크로 비밀번호가 다른 서버에 보내질 수 있기 때문입니다.
+      // Worker 주소는 아래 설정 칸에서 직접 저장한 https 주소만 씁니다.
       try {
-        var qsApi = new URLSearchParams(location.search).get('api');
-        if (qsApi && /^https?:\/\//i.test(qsApi.trim())) {
-          var cleanQs = qsApi.trim().replace(/\/$/, '');
-          localStorage.setItem(CUSTOM_API_KEY, cleanQs);
-          return cleanQs;
-        }
         var saved = localStorage.getItem(CUSTOM_API_KEY);
         if (saved && /^https?:\/\//i.test(saved.trim())) return saved.trim().replace(/\/$/, '');
       } catch (e) {}
@@ -350,13 +346,44 @@
       return { status: res.status, ok: res.ok, data: data || {} };
     }
 
+    // 비밀번호를 주소에 넣지 않도록, 서버 보관 파일은 헤더로 받아 브라우저 안의 임시 주소(blob:)로 보여 줍니다
+    var blobCache = {};
     function fileAccessUrl(f, forceDownload) {
       if (f.localDataUrl) return f.localDataUrl;
       if (f.publicUrl && !forceDownload) return f.publicUrl;
-      return API_BASE + '?action=file&key=' + encodeURIComponent(f.key) +
-        '&name=' + encodeURIComponent(f.name || 'file') +
-        '&pin=' + encodeURIComponent(adminPin) +
-        (forceDownload ? '&dl=1' : '');
+      return '';
+    }
+    async function fetchFileBlobUrl(key, name) {
+      if (blobCache[key]) return blobCache[key];
+      var res = await fetch(API_BASE + '?action=file&key=' + encodeURIComponent(key) + '&name=' + encodeURIComponent(name || 'file'), {
+        headers: { 'X-Admin-Pin': adminPin }
+      });
+      if (!res.ok) throw new Error('HTTP_' + res.status);
+      var url = URL.createObjectURL(await res.blob());
+      blobCache[key] = url;
+      return url;
+    }
+    function hydrateFiles(root) {
+      root.querySelectorAll('img[data-adm-key]').forEach(function (img) {
+        fetchFileBlobUrl(img.getAttribute('data-adm-key'), img.getAttribute('alt')).then(function (u) {
+          img.src = u;
+          var a = img.closest('a');
+          if (a) a.href = u;
+        }).catch(function () { img.alt = '미리보기를 불러오지 못했습니다'; });
+      });
+      root.querySelectorAll('a[data-adm-dl]').forEach(function (a) {
+        a.addEventListener('click', function (e) {
+          e.preventDefault();
+          fetchFileBlobUrl(a.getAttribute('data-adm-dl'), a.getAttribute('download')).then(function (u) {
+            var t = document.createElement('a');
+            t.href = u;
+            t.download = a.getAttribute('download') || 'file';
+            document.body.appendChild(t);
+            t.click();
+            t.remove();
+          }).catch(function () { toast('파일을 내려받지 못했습니다. 다시 시도해 주세요.'); });
+        });
+      });
     }
 
     function renderQueued() {
@@ -386,8 +413,12 @@
           var isImg = (f.mime && f.mime.indexOf('image/') === 0) || /\.(png|jpe?g|gif|webp|bmp)$/i.test(f.name || '');
           var viewUrl = fileAccessUrl(f, false);
           var dlUrl = fileAccessUrl(f, true);
-          return (isImg ? ('<a href="' + esc(viewUrl) + '" target="_blank" rel="noopener noreferrer"><img class="mc-img" src="' + esc(viewUrl) + '" alt="' + esc(f.name) + '" loading="lazy"></a>') : '') +
-            '<a class="mc-file-link" href="' + esc(dlUrl) + '" target="_blank" rel="noopener noreferrer" download="' + esc(f.name) + '">' +
+          var viaServer = !viewUrl && f.key;
+          var imgTag = viaServer
+            ? '<img class="mc-img" data-adm-key="' + esc(f.key) + '" alt="' + esc(f.name) + '" loading="lazy">'
+            : '<img class="mc-img" src="' + esc(viewUrl) + '" alt="' + esc(f.name) + '" loading="lazy">';
+          return (isImg ? ('<a href="' + esc(viewUrl || '#') + '" target="_blank" rel="noopener noreferrer">' + imgTag + '</a>') : '') +
+            '<a class="mc-file-link" href="' + esc(dlUrl || '#') + '"' + ((!dlUrl && f.key) ? ' data-adm-dl="' + esc(f.key) + '"' : ' target="_blank" rel="noopener noreferrer"') + ' download="' + esc(f.name) + '">' +
               '<span>[파일] ' + esc(f.name) + '</span><span class="mc-file-meta">' + fmtSize(f.size) + ' ↓</span>' +
             '</a>';
         }).join('');
@@ -402,6 +433,7 @@
           '</article>'
         );
       }).join('');
+      hydrateFiles(grid);
 
       grid.querySelectorAll('[data-del-idx]').forEach(function (b) {
         b.addEventListener('click', async function () {
@@ -506,6 +538,16 @@
       el('unlockBtn').textContent = '인증 확인 중...';
       try {
         var r = await apiJson('status', 'GET');
+        if (r.status === 503 && r.data && r.data.error === 'PIN_NOT_SET') {
+          el('gateErr').textContent = '서버에 관리자 비밀번호(ADMIN_MEMO_PIN, 8자 이상)가 아직 설정되지 않아 보드가 잠겨 있습니다.';
+          el('gateErr').style.display = 'block';
+          return;
+        }
+        if (r.status === 429) {
+          el('gateErr').textContent = '비밀번호를 여러 번 틀려 10분 동안 잠겼습니다. 잠시 뒤 다시 시도해 주세요.';
+          el('gateErr').style.display = 'block';
+          return;
+        }
         if (r.status === 401) {
           el('gateErr').textContent = '비밀번호가 일치하지 않습니다.';
           el('gateErr').style.display = 'block';
@@ -535,7 +577,7 @@
         await loadBoardState();
       } catch (e) {
         // 로컬 개발/오프라인 테스트 전용 폴백 (라이브 서버에서는 절대 임의 통과 금지)
-        if (isLocalDevHost() && adminPin === '7777') {
+        if (isLocalDevHost()) {
           r2Ready = false;
           el('gateWrap').style.display = 'none';
           el('admApp').style.display = 'flex';
@@ -663,7 +705,7 @@
 
     el('saveWorkerUrlBtn').addEventListener('click', function () {
       var val = (el('customWorkerUrlInp').value || '').trim().replace(/\/$/, '');
-      if (!/^https?:\/\//i.test(val)) { toast('https:// 로 시작하는 Worker 주소를 입력해 주세요.'); return; }
+      if (!/^https:\/\//i.test(val)) { toast('https:// 로 시작하는 Worker 주소를 입력해 주세요.'); return; }
       try { localStorage.setItem(CUSTOM_API_KEY, val); } catch (e) {}
       API_BASE = val;
       toast('Cloudflare Worker 주소가 저장되었습니다. 재연결합니다...');

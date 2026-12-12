@@ -12,16 +12,47 @@
 //    - R2 bucket: memotong-admin
 // 4. Worker Settings -> Variables and Secrets -> Add
 //    - Variable name: ADMIN_MEMO_PIN
-//    - Value: 관리자 전용 비밀번호 (미설정 시 기본값 7777)
+//    - Value: 관리자 전용 비밀번호 (8자 이상 필수. 없으면 Worker가 잠깁니다)
 // ============================================================================
 
 const BOARD_KEY = 'admin-memos/board-v1.json';
 
-const CORS_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
+const ALLOWED_ORIGINS = ['https://memotong.vercel.app', 'https://t98advisor1.github.io'];
+const MIN_PIN_LENGTH = 8;
+const MAX_FAILS = 5;
+const FAIL_WINDOW_MS = 10 * 60 * 1000;
+const failLog = new Map(); // IP별 실패 기록 (Worker 인스턴스 메모리)
+// 브라우저에서 바로 열면 스크립트가 실행될 수 있는 형식은 내려받기로만 제공
+const UNSAFE_INLINE_RE = /^(text\/html|application\/xhtml|image\/svg|text\/xml|application\/xml|text\/javascript|application\/javascript|application\/x-javascript)/i;
+
+let CORS_HEADERS = {
   'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, X-Admin-Pin, X-File-Name, X-File-Type',
 };
+function corsFor(request) {
+  const origin = request.headers.get('Origin') || '';
+  const ok = ALLOWED_ORIGINS.indexOf(origin) >= 0 || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+  const h = {
+    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, X-Admin-Pin, X-File-Name, X-File-Type',
+    'Vary': 'Origin',
+  };
+  if (ok) h['Access-Control-Allow-Origin'] = origin;
+  return h;
+}
+function isLockedOut(ip) {
+  const rec = failLog.get(ip);
+  if (!rec) return false;
+  if (Date.now() - rec.first > FAIL_WINDOW_MS) { failLog.delete(ip); return false; }
+  return rec.count >= MAX_FAILS;
+}
+function recordFail(ip) {
+  const now = Date.now();
+  const rec = failLog.get(ip);
+  if (!rec || now - rec.first > FAIL_WINDOW_MS) failLog.set(ip, { first: now, count: 1 });
+  else rec.count += 1;
+  if (failLog.size > 5000) failLog.clear();
+}
 
 function jsonRes(status, data) {
   return new Response(JSON.stringify(data), {
@@ -51,17 +82,34 @@ function timingSafeEqual(a, b) {
 
 export default {
   async fetch(request, env) {
+    CORS_HEADERS = corsFor(request);
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
 
     const url = new URL(request.url);
-    const requiredPin = String(env.ADMIN_MEMO_PIN || '7777').trim();
-    const providedPin = String(
-      request.headers.get('X-Admin-Pin') || url.searchParams.get('pin') || ''
-    ).trim();
+    const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+    if (isLockedOut(ip)) {
+      return jsonRes(429, {
+        ok: false,
+        error: 'TOO_MANY_ATTEMPTS',
+        message: '비밀번호를 여러 번 틀려 10분 동안 잠겼습니다. 잠시 뒤 다시 시도해 주세요.',
+      });
+    }
+    const requiredPin = String(env.ADMIN_MEMO_PIN || '').trim();
+    if (requiredPin.length < MIN_PIN_LENGTH) {
+      return jsonRes(503, {
+        ok: false,
+        error: 'PIN_NOT_SET',
+        message: 'Worker 변수 ADMIN_MEMO_PIN(8자 이상)이 설정되지 않아 관리자 보드가 잠겨 있습니다.',
+      });
+    }
+    // 비밀번호는 X-Admin-Pin 헤더로만 받습니다 (주소에 넣으면 기록에 남기 때문)
+    const providedPin = String(request.headers.get('X-Admin-Pin') || '').trim();
 
     if (!providedPin || !timingSafeEqual(providedPin, requiredPin)) {
+      recordFail(ip);
+      await new Promise((r) => setTimeout(r, 800));
       return jsonRes(401, {
         ok: false,
         error: 'INVALID_PIN',
@@ -69,6 +117,7 @@ export default {
       });
     }
 
+    failLog.delete(ip);
     const action = (url.searchParams.get('action') || 'status').trim();
     const bucket = env.ADMIN_BUCKET;
 
@@ -163,7 +212,7 @@ export default {
         if (!obj) return jsonRes(404, { ok: false, error: 'FILE_NOT_FOUND' });
         const ct = (obj.httpMetadata && obj.httpMetadata.contentType) || 'application/octet-stream';
         const downloadName = String(url.searchParams.get('name') || key.split('/').pop() || 'file');
-        const disp = url.searchParams.get('dl') === '1' ? 'attachment' : 'inline';
+        const disp = (url.searchParams.get('dl') === '1' || UNSAFE_INLINE_RE.test(ct)) ? 'attachment' : 'inline';
         return new Response(obj.body, {
           status: 200,
           headers: {
@@ -171,6 +220,8 @@ export default {
             'Content-Type': ct,
             'Content-Disposition': `${disp}; filename*=UTF-8''${encodeURIComponent(downloadName)}`,
             'Cache-Control': 'private, max-age=3600',
+            'X-Content-Type-Options': 'nosniff',
+            'Content-Security-Policy': "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'",
           },
         });
       }
