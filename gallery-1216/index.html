@@ -102,8 +102,7 @@
 
   /* 썸네일 */
   .thumb{
-    position:relative;flex:0 0 auto;
-    height:var(--th,240px);
+    position:relative;flex:1 1 auto;min-height:88px;
     background:#eae6dd;
     overflow:hidden;
     isolation:isolate;
@@ -176,22 +175,23 @@
 
   /* 메타 */
   .meta{
-    flex:1 1 auto;min-height:0;
+    flex:0 0 auto;
     display:flex;flex-direction:column;gap:.28em;
     padding:var(--pd,14px) var(--pd,14px) calc(var(--pd,14px) * .92);
   }
   .meta .title{
-    flex:0 0 auto;
+    flex:0 0 auto;min-height:var(--tmin,0px);
     font-size:var(--ft,22px);line-height:1.22;font-weight:800;letter-spacing:-.015em;
     display:-webkit-box;-webkit-line-clamp:var(--tl,2);-webkit-box-orient:vertical;overflow:hidden;
     word-break:keep-all;overflow-wrap:anywhere;
   }
   .meta .desc{
+    min-height:var(--dmin,0px);
     font-size:var(--fd,13px);line-height:1.42;color:var(--ink-2);font-weight:500;
     display:-webkit-box;-webkit-line-clamp:var(--dl,2);-webkit-box-orient:vertical;overflow:hidden;
-    flex:1 1 auto;min-height:0;word-break:keep-all;overflow-wrap:anywhere;
+    flex:1 1 auto;word-break:keep-all;overflow-wrap:anywhere;
   }
-  .meta .foot{flex:0 0 auto;display:flex;align-items:flex-end;justify-content:space-between;gap:.6em;margin-top:.45em;padding-top:.5em;border-top:1px solid #f1eee7}
+  .meta .foot{flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:.6em;margin-top:.4em;padding-top:.45em;border-top:1px solid #f1eee7}
   .meta .who{
     display:flex;align-items:center;gap:.38em;min-width:0;
     font-size:var(--fn,14px);font-weight:800;color:var(--accent);
@@ -3854,7 +3854,7 @@ function cardMetrics(cw, compact){
   const fn = clamp(10, cw*0.026, 13);
   const fq = compact ? clamp(38, Math.min(cw*0.105, 48), 50) : clamp(42, Math.min(cw*0.125, 60), 62);
   const tl = compact ? 1 : 2, dl = compact ? 1 : 2;
-  const metaH = Math.round(pd*2 + ft*1.22*tl + fd*1.42*dl + 7 + fq + 7);
+  const metaH = Math.round(pd*2 + ft*1.22*tl + fd*1.42*dl + 9 + 16 + fq + 4);
   return {pd, ft, fd, fn, fq, metaH, tl, dl, compact: !!compact};
 }
 function layoutOrder(count){
@@ -3972,7 +3972,7 @@ function cardHTML(c, g){
   const nm = c.name && c.name!=="참가자" ? esc(c.name) : "참가자";
   return `<article class="card${isNew?" isnew":""}" data-id="${esc(c.id)}" tabindex="0" role="button"
       aria-label="${esc(c.title)} 상세 보기"
-      style="--th:${g.thumbH}px;--ft:${g.ft}px;--fd:${g.fd}px;--fn:${g.fn}px;--fq:${g.fq}px;--pd:${g.pd}px;--tl:${g.tl};--dl:${g.dl}">
+      style="--th:${g.thumbH}px;--ft:${g.ft}px;--fd:${g.fd}px;--fn:${g.fn}px;--fq:${g.fq}px;--pd:${g.pd}px;--tl:${g.tl};--dl:${g.dl};--tmin:${Math.round(g.ft*1.22*g.tl)}px;--dmin:${Math.round(g.fd*1.42*g.dl)}px">
     <div class="thumb">
       <div class="tf" style="--g1:${g1};--g2:${g2}">
         <div class="grain"></div>
@@ -4035,6 +4035,28 @@ function render(){
   nodes.forEach((n,i)=>{ const c=list[i]; if(c) loadThumb(n.querySelector(".shot"), c); });
 
   renderDeck(pages);
+}
+
+/* 글자가 잘리지 않도록 카드별 썸네일 높이를 실제 측정값으로 한 번 더 줄입니다 */
+function correctThumbs(){
+  const cards = board.querySelectorAll(".card");
+  cards.forEach(card=>{
+    const t = card.querySelector(".title");
+    const d = card.querySelector(".desc");
+    if(!t || !d) return;
+    const ft = parseFloat(getComputedStyle(card).getPropertyValue("--ft")) || 22;
+    const fd = parseFloat(getComputedStyle(card).getPropertyValue("--fd")) || 13;
+    const tl = parseFloat(getComputedStyle(card).getPropertyValue("--tl")) || 2;
+    const dl = parseFloat(getComputedStyle(card).getPropertyValue("--dl")) || 2;
+    const titleWant = Math.min(t.scrollHeight, Math.round(ft*1.22*tl) + 2);
+    const descWant  = Math.min(d.scrollHeight, Math.round(fd*1.42*dl) + 2);
+    const deficit = Math.max(0, titleWant - t.clientHeight) + Math.max(0, descWant - d.clientHeight);
+    if(deficit > 0.5){
+      const th = parseFloat(card.style.getPropertyValue("--th")) || 0;
+      const next = Math.max(60, Math.round(th - deficit - 2));
+      if(next < th) card.style.setProperty("--th", next + "px");
+    }
+  });
 }
 
 function renderStatus(){
