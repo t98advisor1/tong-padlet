@@ -358,7 +358,7 @@
     background:#fff;border-radius:22px;box-shadow:0 50px 110px -50px rgba(0,0,0,.7);
     animation:spotIn .35s cubic-bezier(.18,.86,.32,1) both;
   }
-  #detail .d-media{position:relative;width:100%;aspect-ratio:16/9;background:#141210;overflow:hidden;border-radius:22px 22px 0 0}
+  #detail .d-media{position:relative;width:100%;aspect-ratio:16/9;max-height:54vh;background:#141210;overflow:hidden;border-radius:22px 22px 0 0}
   #detail .d-media .shot,#detail .d-media .tf{position:absolute;inset:0;width:100%;height:100%}
   #detail .d-media .shot{z-index:2}
   #detail .d-media .shot{object-fit:cover;object-position:top center;opacity:0;transition:opacity .5s}
@@ -3109,6 +3109,13 @@ function mockWebtoon(p, title){
       s += `<path d="M${x+40} ${y+112} L${x+40} ${y+186}" stroke="#1d4ed8" stroke-width="4" stroke-linecap="round"/>`;
       s += g.t(x+28,y+160,"b",12,"#1d4ed8",800);
       s += `<path d="M${x+40} ${y+186} L${x+40} ${y+150} l-40 0" stroke="none"/>`;
+      s += `<path d="M${x+24} ${y+250} L${x+70} ${y+250} L${x+70} ${y+300}" fill="none" stroke="#1b1c1e" stroke-width="2.6"/>`;
+      s += `<path d="M${x+70} ${y+250} l-7 9 l14 0 z" fill="#1b1c1e" transform="rotate(90 ${x+70} ${y+250})"/>`;
+      s += g.t(x+82,y+264,"a",11,"#1b1c1e",800);
+      s += g.t(x+40,y+296,"가로 3, 세로 4",9,"#6b6357",700);
+      s += g.r(x+24,y+312,192,54,"#fff",8,`stroke="#e6dccb" stroke-width="1.6"`);
+      s += g.t(x+36,y+332,"|a| = √(3²+4²) = 5",11,"#c2532f",800);
+      s += g.t(x+36,y+352,"크기는 숫자 하나로 정리된다",8.5,"#8a7358",600);
       s += g.t(x+18,y+h-20,"컷 2 — 벡터의 크기",9,"#8a7358",800);
     }
     if(i===2){
@@ -3125,6 +3132,10 @@ function mockWebtoon(p, title){
       s += g.path(`M${x+22} ${y+300} h150 a10 10 0 0 1 10 10 v30 a10 10 0 0 1-10 10 h-112 l-14 14 v-14 h-24 a10 10 0 0 1-10-10 v-30 a10 10 0 0 1 10-10z`,"#fff",`stroke="#1b1c1e" stroke-width="2.2"`);
       s += g.t(x+34,y+324,"그래서 우리는",10,"#1b1c1e",800);
       s += g.t(x+34,y+340,"어디로 가야 하지?",10,"#1b1c1e",800);
+      s += `<path d="M${x+40} ${y+186} q40 30 40 62 q0 32 -34 40" fill="none" stroke="#94a3b8" stroke-width="2" stroke-dasharray="6 6"/>`;
+      s += g.r(x+24,y+296,198,52,"#fff",8,`stroke="#cbd5e1" stroke-width="1.6"`);
+      s += g.t(x+36,y+318,"다음 시간: 두 벡터를 더하면?",9.5,"#1b1c1e",800);
+      s += g.t(x+36,y+336,"→ 3화에서 계속",8.5,"#64748b",700);
       s += g.t(x+18,y+h-20,"3화 예고",9,"#8a7358",800);
     }
   });
@@ -4223,6 +4234,9 @@ function closeDetail(){
 }
 document.getElementById("d-close").onclick=closeDetail;
 detOv.addEventListener("click",e=>{ if(e.target===detOv) closeDetail(); });
+
+/* 자동 넘김이 곧 닥쳐도 클릭이 먹히도록, 누르는 순간 한 바퀴를 다시 채웁니다 */
+board.addEventListener("pointerdown",()=>{ if(S.rot && !S.rot.paused && S.rot.left < 1600) S.rot.left = CFG.dwellMs; });
 
 /* 카드 클릭 */
 board.addEventListener("click",e=>{
